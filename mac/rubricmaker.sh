@@ -253,7 +253,7 @@ def watch():
             replaced = os.stat(home).st_ino != inode  # nieuwe update gestart
         except OSError:
             replaced = True
-        if replaced or (done_at and time.time() - done_at > 30) or time.time() - start > 1800:
+        if replaced or (done_at and time.time() - done_at > 600) or time.time() - start > 3600:
             srv.shutdown()
             return
 threading.Thread(target=watch, daemon=True).start()
@@ -284,7 +284,7 @@ status_begin() {
     [ -n "${RUBRICMAKER_NO_STATUS_PAGE:-}" ] && return 1
     rm -rf "$STATUS_DIR"
     mkdir -p "$STATUS_DIR"
-    write_status_page > "$STATUS_DIR/index.html"
+    write_status_page | sed "s/__APP_PORT__/$FIRST_PORT/" > "$STATUS_DIR/index.html"
     STATUS_ACTIVE=1
     status_step 0 "Nieuwe versie gevonden"
     (
@@ -368,39 +368,53 @@ write_status_page() {
     shown = shown < target ? target : Math.min(cap, shown + 0.4);
     document.getElementById("bar").style.width = shown + "%";
   }, 500);
-  function poll() {
-    fetch("status.json?" + Date.now()).then(function (r) { return r.json(); }).then(function (s) {
-      fails = 0;
-      if (s.done) {
-        for (var i = 0; i < steps.length; i++) steps[i].className = "done";
-        target = shown = 100;
-        document.getElementById("bar").style.width = "100%";
-        var note = document.getElementById("note");
-        document.getElementById("sub").style.display = "none";
-        if (s.error) {
-          document.getElementById("steps").style.display = "none";
-          document.getElementById("title").textContent = "Bijwerken is niet gelukt";
-          note.className = "note err";
-          note.textContent = s.url ? s.error + " Rubricmaker opent zo." : s.error + " Klik opnieuw op het Rubricmaker-icoon. Lukt het dan nog niet, vraag hulp.";
-        } else {
-          document.getElementById("title").textContent = "Klaar!";
-          note.textContent = "Rubricmaker wordt geopend...";
-        }
-        if (s.url) setTimeout(function () { location.replace(s.url); }, s.error ? 4000 : 800);
-        return;
-      }
-      render(s.step || 1);
-      setTimeout(poll, 1000);
-    }).catch(function () {
-      if (++fails > 15) {
-        var note = document.getElementById("note");
-        note.className = "note err";
-        note.textContent = "Geen contact meer met het bijwerken. Klik opnieuw op het Rubricmaker-icoon.";
-        return;
-      }
-      setTimeout(poll, 1000);
-    });
+  var appUrl = "http://127.0.0.1:__APP_PORT__", timer = null, finished = false;
+  function schedule(ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }
+  function finish(s) {
+    finished = true;
+    for (var i = 0; i < steps.length; i++) steps[i].className = "done";
+    target = shown = 100;
+    document.getElementById("bar").style.width = "100%";
+    var note = document.getElementById("note");
+    document.getElementById("sub").style.display = "none";
+    if (s.error) {
+      document.getElementById("steps").style.display = "none";
+      document.getElementById("title").textContent = "Bijwerken is niet gelukt";
+      note.className = "note err";
+      note.textContent = s.url ? s.error + " Rubricmaker opent zo." : s.error + " Klik opnieuw op het Rubricmaker-icoon. Lukt het dan nog niet, vraag hulp.";
+    } else {
+      document.getElementById("title").textContent = "Klaar!";
+      note.textContent = "Rubricmaker wordt geopend...";
+    }
+    if (s.url) setTimeout(function () { location.replace(s.url); }, s.error ? 4000 : 800);
   }
+  // Geen contact met het bijwerken (bijv. omdat de browser dit tabblad een tijd stil heeft
+  // gezet): kijk dan of Rubricmaker zelf al draait en ga er in dat geval meteen heen.
+  function probeApp() {
+    fetch(appUrl + "/api/?" + Date.now(), { mode: "no-cors", cache: "no-store" })
+      .then(function () { finish({ url: appUrl }); })
+      .catch(function () {
+        if (++fails > 15) {
+          var note = document.getElementById("note");
+          note.className = "note err";
+          note.textContent = "Nog even geduld. Gebeurt er na een minuut niets, klik dan opnieuw op het Rubricmaker-icoon.";
+        }
+        schedule(2000);
+      });
+  }
+  function poll() {
+    if (finished) return;
+    fetch("status.json?" + Date.now(), { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (s) {
+      fails = 0;
+      if (s.done) { finish(s); return; }
+      render(s.step || 1);
+      schedule(1000);
+    }).catch(probeApp);
+  }
+  // Komt het tabblad weer in beeld, dan meteen opnieuw kijken.
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) schedule(0); });
+  window.addEventListener("focus", function () { schedule(0); });
+  window.addEventListener("pageshow", function () { schedule(0); });
   render(1);
   poll();
 </script>
