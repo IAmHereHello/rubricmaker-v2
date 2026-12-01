@@ -347,8 +347,8 @@ write_status_page() {
   <ol id="steps">
     <li><span class="dot"></span>Nieuwe versie downloaden</li>
     <li><span class="dot"></span>Onderdelen installeren</li>
-    <li><span class="dot"></span>App opbouwen (duurt het langst)</li>
-    <li><span class="dot"></span>Backup van je gegevens maken</li>
+    <li><span class="dot"></span>App opbouwen</li>
+    <li><span class="dot"></span>Backup van je gegevens maken (voordat de nieuwe versie start)</li>
     <li><span class="dot"></span>Rubricmaker starten</li>
   </ol>
   <p class="note" id="note">Je gegevens blijven gewoon bewaard.</p>
