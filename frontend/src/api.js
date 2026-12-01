@@ -259,3 +259,7 @@ export const deleteScanImport = (id) => http.delete(`/scan-imports/${id}`).then(
 export const putScanPage = (id, n, blob) =>
   http.put(`/scan-imports/${id}/pages/${n}`, blob, { headers: { 'Content-Type': 'image/jpeg' } }).then(r => r.data)
 export const scanPageUrl = (id, n) => `/api/scan-imports/${id}/pages/${n}`
+
+// Normering changed: which stored results would change, and recalculating them
+export const regradePreview = (id, data) => http.post(`/tests/${id}/regrade-preview`, data).then(r => r.data)
+export const regradeTest = (id, includeManual) => http.post(`/tests/${id}/regrade`, { include_manual: includeManual }).then(r => r.data)
