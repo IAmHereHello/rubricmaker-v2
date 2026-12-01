@@ -7,6 +7,9 @@ from ..models import Test
 from ..schemas import TestCreate, TestUpdate, TestOut
 from .. import opdracht_logic
 from ..class_levels import clean_labels
+from .. import regrade
+from pydantic import BaseModel
+from typing import Optional
 
 router = APIRouter(prefix="/tests", tags=["tests"])
 
@@ -89,6 +92,34 @@ def update_test(id: int, test: TestUpdate, db: Session = Depends(get_db)):
         opdracht_logic.sync_test(db, obj)
         db.refresh(obj)
     return obj
+
+
+class RegradePreview(BaseModel):
+    grading_method: Optional[str] = None
+    grade_config: Optional[dict] = None
+
+
+class RegradeApply(BaseModel):
+    include_manual: bool = False
+
+
+@router.post("/{id}/regrade-preview")
+def regrade_preview(id: int, body: RegradePreview, db: Session = Depends(get_db)):
+    """Which stored results would change under a new normering (nothing is saved)."""
+    obj = db.query(Test).filter(Test.id == id).first()
+    if not obj:
+        raise HTTPException(404, "Toets niet gevonden")
+    changes, unchanged = regrade.grade_changes(db, obj, body.grading_method, body.grade_config)
+    return {"changes": regrade.public(changes), "unchanged": unchanged}
+
+
+@router.post("/{id}/regrade")
+def regrade_apply(id: int, body: RegradeApply, db: Session = Depends(get_db)):
+    """Recalculate stored results with the toets's current (just saved) normering."""
+    obj = db.query(Test).filter(Test.id == id).first()
+    if not obj:
+        raise HTTPException(404, "Toets niet gevonden")
+    return {"changed": regrade.apply_changes(db, obj, body.include_manual)}
 
 
 @router.delete("/{id}")

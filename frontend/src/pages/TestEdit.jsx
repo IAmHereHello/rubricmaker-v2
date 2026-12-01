@@ -9,6 +9,7 @@ import OpdrachtEdit from './OpdrachtEdit.jsx'
 import ShareLeaveGuard, { markUnshared } from '../components/ShareUpdatePrompt.jsx'
 import MathText, { MathPreview, MathHint } from '../components/MathText.jsx'
 import GraphTools from '../components/GraphTools.jsx'
+import RegradeDialog from '../components/RegradeDialog.jsx'
 
 const ROUTES_ALL = ['oranje', 'geel', 'blauw']
 const EMPTY_Q = { description: '', answer: '', max_score: 1, routes: ['oranje', 'geel', 'blauw'], domain: DOMAINS[0], pyramid_level: PYRAMID_LEVELS[0].value, learning_goal: '', learning_goal_threshold: '' }
@@ -28,7 +29,9 @@ export default function TestEdit() {
   const [gradeConfig, setGradeConfig] = useState(EMPTY_CONFIG)
   const [cijferForm, setCijferForm] = useState({ multiplier: '9', offset: '1' })
   const [gradingError, setGradingError] = useState('')
-  const [gradingSaved, setGradingSaved] = useState(false)
+  const [gradingSaved, setGradingSaved] = useState(false)   // false | message shown after saving
+  const [regrade, setRegrade] = useState(null)   // { payload, preview } while the popup asks
+  const [regradeBusy, setRegradeBusy] = useState(false)
   const [qFormBase, setQFormBase] = useState(null)   // qForm as it was when the form opened
   const [gradingBase, setGradingBase] = useState(null) // grading settings as last loaded/saved
   const [saveCount, setSaveCount] = useState(0)   // saved changes this visit
@@ -196,14 +199,38 @@ export default function TestEdit() {
         }
       : { grading_method: null, grade_config: null }
 
+    // Stored results that would change: ask first (normering switched off: no popup)
+    if (payload.grading_method) {
+      try {
+        const preview = await api.regradePreview(id, payload)
+        if (preview.changes.length) { setRegrade({ payload, preview }); return }
+      } catch { /* no preview: just save */ }
+    }
+    await storeGrading(payload)
+  }
+
+  async function storeGrading(payload, includeManual = null) {
     try {
       const updated = await api.updateTest(id, payload)
+      let message = 'Beoordelingsinstelling opgeslagen.'
+      if (includeManual !== null) {
+        const { changed: n } = await api.regradeTest(id, includeManual)
+        message = `Beoordelingsinstelling opgeslagen. ${n} ${n === 1 ? 'resultaat' : 'resultaten'} omgezet.`
+      }
       setTest(t => ({ ...t, grading_method: updated.grading_method, grade_config: updated.grade_config }))
-      setGradingSaved(true)
+      setGradingSaved(message)
       setGradingBase(gradingKey)
-      setTimeout(() => setGradingSaved(false), 2000)
+      setTimeout(() => setGradingSaved(false), includeManual !== null ? 4000 : 2000)
       changed({ ask: true })
     } catch { setGradingError('Opslaan mislukt.') }
+  }
+
+  async function answerRegrade(includeManual) {
+    setRegradeBusy(true)
+    try { await storeGrading(regrade.payload, includeManual) } finally {
+      setRegradeBusy(false)
+      setRegrade(null)
+    }
   }
 
   async function moveQ(idx, dir) {
@@ -508,9 +535,14 @@ export default function TestEdit() {
         )}
 
         {gradingError && <div className="alert alert-error" style={{ marginBottom: 12 }}>{gradingError}</div>}
-        {gradingSaved && <div className="alert" style={{ background: '#e8f5e9', border: '1px solid #81c784', borderRadius: 6, padding: '8px 12px', marginBottom: 12, color: '#2e7d32' }}>Beoordelingsinstelling opgeslagen.</div>}
+        {gradingSaved && <div className="alert" style={{ background: '#e8f5e9', border: '1px solid #81c784', borderRadius: 6, padding: '8px 12px', marginBottom: 12, color: '#2e7d32' }}>{gradingSaved}</div>}
 
         <button className="btn btn-primary btn-sm" onClick={saveGrading}>Opslaan</button>
+        {regrade && (
+          <RegradeDialog preview={regrade.preview} busy={regradeBusy}
+            onYes={withManual => answerRegrade(withManual)} onNo={() => answerRegrade(null)}
+            onCancel={() => setRegrade(null)} />
+        )}
       </div>
     </div>
   )
