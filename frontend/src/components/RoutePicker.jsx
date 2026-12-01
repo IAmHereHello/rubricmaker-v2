@@ -7,7 +7,7 @@ const ROUTES = ['oranje', 'geel', 'blauw']
 // another route. `describe(route)` returns { block, confirm } texts: `block` when the new
 // route has no questions (switching is still possible), `confirm` when scores would become
 // n.v.t. Without either, the switch happens right away.
-export default function RoutePicker({ route, studentName, describe, onSwitch, busy, hint = 'Geldt vanaf deze toets. Eerdere toetsen houden hun route.' }) {
+export default function RoutePicker({ route, studentName, describe, onSwitch, busy, available, hint = 'Geldt vanaf deze toets. Eerdere toetsen houden hun route.' }) {
   const [open, setOpen] = useState(false)
   const [pending, setPending] = useState(null)   // { route, block, confirm }
   const wrapRef = useRef(null)
@@ -38,6 +38,7 @@ export default function RoutePicker({ route, studentName, describe, onSwitch, bu
 
   function pick(r) {
     if (r === route) { close(); return }
+    if (available && !available.includes(r)) return
     const info = describe ? describe(r) : {}
     if (info.block || info.confirm) setPending({ route: r, ...info })
     else doSwitch(r)
@@ -69,6 +70,9 @@ export default function RoutePicker({ route, studentName, describe, onSwitch, bu
                     type="button"
                     className={`route-picker-option${r === route ? ' current' : ''}`}
                     onClick={() => pick(r)}
+                    disabled={available && !available.includes(r) && r !== route}
+                    title={available && !available.includes(r) && r !== route ? `Deze toets heeft geen opgaven voor route ${r}` : undefined}
+                    style={available && !available.includes(r) && r !== route ? { opacity: 0.4, cursor: 'not-allowed' } : undefined}
                   >
                     <RouteBadge route={r} />
                     {r === route && <span className="route-picker-now">nu</span>}

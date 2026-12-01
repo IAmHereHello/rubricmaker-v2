@@ -94,7 +94,7 @@ export default function ScanImport() {
           pages: r.pages.map(({ index: i, label, sheet, readings, nameImage }) => ({ index: i, label, sheet, readings, nameImage })),
           missingPages: r.missingPages, items: r.items, status: 'open',
         }
-        step.changes = rubricChanges(step, tests[r.testId], studentById[step.studentId]).length > 0
+        step.changes = rubricChanges(step, tests[r.testId], studentById[step.studentId]?.route ?? step.route).length > 0
         return step
       })
       const otherSteps = other.map(o => ({ kind: o.kind, key: `${o.kind}:${o.index}`, index: o.index, label: o.label, error: o.error, hasImage: !!o.image, status: 'open' }))

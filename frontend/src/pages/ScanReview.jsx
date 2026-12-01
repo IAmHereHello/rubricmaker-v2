@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api.js'
 import RouteBadge from '../components/RouteBadge.jsx'
+import RoutePicker from '../components/RoutePicker.jsx'
 import MathText from '../components/MathText.jsx'
 import BackButton from '../components/BackButton.jsx'
 import { readPage } from '../utils/scanReader.js'
-import { LEVELS, LEVEL_BY_KEY, allCriteria } from '../utils/opdracht.js'
+import { LEVELS, LEVEL_BY_KEY } from '../utils/opdracht.js'
 import {
   NEW, missingOf, isDone, rubricChanges, emptyReadings, createTargetSession, saveStep, existingValues, summarize, counts,
+  routesOf, routeRows, missingRequired,
 } from '../utils/scanImportLogic.js'
 
 const IMG_WIDTH = 560   // px of the scanned page on screen
@@ -74,6 +76,7 @@ export default function ScanReview() {
   const [done, setDone] = useState(null)         // list of saved nakijkrondes when finished
   const [active, setActive] = useState(null)     // item id with focus, lit up in the scan
   const [showRounds, setShowRounds] = useState(false)
+  const [routeOverrides, setRouteOverrides] = useState({})   // nakijkronde id → { studentId: route }
 
   const studentById = useMemo(() => Object.fromEntries(students.map(s => [s.id, s])), [students])
 
@@ -139,6 +142,18 @@ export default function ScanReview() {
       .catch(() => {})
   }, [existKey, test])   // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Route changes made earlier in the chosen nakijkronde
+  useEffect(() => {
+    if (!targetSid || targetSid === NEW || routeOverrides[targetSid]) return
+    api.getSession(Number(targetSid))
+      .then(s => setRouteOverrides(o => ({ ...o, [targetSid]: s.student_routes || {} })))
+      .catch(() => {})
+  }, [targetSid])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Route the leerling has now in this toets, and the route chosen in this screen
+  const currentRoute = student ? ((targetSid && targetSid !== NEW && routeOverrides[targetSid]?.[student.id]) || student.route) : null
+  const route = step?.kind === 'rubric' ? (step.chosenRoute || currentRoute || step.route) : null
+
   const dupCount = useMemo(() => {
     const m = {}
     for (const s of steps) if (s.kind === 'rubric' && s.studentId && s.status !== 'skipped') m[`${s.testId}|${s.studentId}`] = (m[`${s.testId}|${s.studentId}`] || 0) + 1
@@ -203,8 +218,16 @@ export default function ScanReview() {
     if (!student) { setError('Kies eerst de leerling.'); return }
     if (!test) { setError('De toets van dit blad bestaat niet meer. Gebruik Overslaan.'); return }
     if (test.grading_method !== 'opdracht') {
-      const over = test.questions.find(q => step.items[q.id]?.value != null && step.items[q.id].value > q.max_score)
-      if (over) { setError(`Opgave ${test.questions.indexOf(over) + 1}: het maximum is ${over.max_score}.`); return }
+      const over = routeRows(test, step, route).rows.find(({ item: q }) => step.items[q.id]?.value != null && step.items[q.id].value > q.max_score)
+      if (over) { setError(`Opgave ${over.n}: het maximum is ${over.item.max_score}.`); return }
+    }
+    const missing = missingRequired(test, step, route)
+    if (missing.length) {
+      const one = missing.length === 1
+      setError(test.grading_method === 'opdracht'
+        ? `Kies een niveau bij ${missing.map(m => `"${m.item.name}"`).join(', ')}: ${one ? 'dat criterium staat' : 'die criteria staan'} niet op dit blad.`
+        : `Vul opgave ${missing.map(m => m.n).join(', ')} in: ${one ? 'die staat' : 'die staan'} niet op dit blad.`)
+      return
     }
     setBusy(true)
     setError('')
@@ -218,7 +241,14 @@ export default function ScanReview() {
         targets = { ...targets, [groupKey(step.testId, student.class_name)]: sid }
       }
       sid = Number(sid)
-      await saveStep(sid, test, step, student)
+      // Route chosen in this screen: switch from this toets on (earlier toetsen keep theirs)
+      const routeNow = routeOverrides[sid]?.[student.id] || student.route
+      if (route && route !== routeNow) {
+        const res = await api.switchStudentRoute(sid, student.id, route)
+        setRouteOverrides(o => ({ ...o, [sid]: res.student_routes || {} }))
+        setStudents(list => list.map(x => (x.id === student.id ? { ...x, route: res.student?.route ?? route } : x)))
+      }
+      await saveStep(sid, test, step, student, route)
       setExisting(e => { const n = { ...e }; delete n[`${sid}|${step.testId}|${step.studentId}`]; return n })
       const list = steps.map((x, i) => (i === cur ? { ...x, status: 'saved', sessionId: sid } : x))
       await advance(list, { targets })
@@ -327,7 +357,7 @@ export default function ScanReview() {
   const doneCount = steps.filter(isDone).length
   const isOpdracht = test?.grading_method === 'opdracht'
   const duplicate = step?.kind === 'rubric' && step.studentId && (dupCount[`${step.testId}|${step.studentId}`] || 0) > 1
-  const changes = step?.kind === 'rubric' ? rubricChanges(step, test, student) : []
+  const changes = step?.kind === 'rubric' ? rubricChanges(step, test, route) : []
   const pickStudent = step?.kind === 'rubric' && (step.blank || step.lostStudent || !step.studentId)
 
   return (
@@ -396,16 +426,23 @@ export default function ScanReview() {
                   ) : (
                     <strong style={{ fontSize: 18 }}>{student?.name ?? 'Onbekende leerling'}</strong>
                   )}
-                  {step.route && <RouteBadge route={step.route} />}
+                  {student && test && route ? (
+                    <RoutePicker
+                      route={route} studentName={student.name} busy={busy}
+                      available={routesOf(test)}
+                      onSwitch={r => editStep(x => ({ ...x, chosenRoute: r === currentRoute ? null : r }))}
+                      hint="Wordt opgeslagen bij Verder en geldt vanaf deze toets. Eerdere toetsen houden hun route."
+                    />
+                  ) : step.route && <RouteBadge route={step.route} />}
                 </div>
                 <div className="text-muted" style={{ marginTop: 2 }}>
                   {test?.name ?? 'Toets bestaat niet meer'}{student && ` · klas ${student.class_name}`}
                   {step.pages.length > 1 && ` · ${step.pages.length} bladen`}
                 </div>
-                <StepWarnings step={step} student={student} duplicate={duplicate} changes={changes} />
+                <StepWarnings step={step} student={student} duplicate={duplicate} changes={changes} route={route} currentRoute={currentRoute} isOpdracht={isOpdracht} />
                 {test && (isOpdracht
-                  ? <LevelRows test={test} step={step} existing={existing[existKey]} onValue={setValue} onActive={setActive} onDone={verder} curKey={step.key} />
-                  : <PointRows test={test} step={step} student={student} existing={existing[existKey]} onValue={setValue} onActive={setActive} onDone={verder} curKey={step.key} />)}
+                  ? <LevelRows test={test} step={step} route={route} existing={existing[existKey]} onValue={setValue} onActive={setActive} onDone={verder} curKey={step.key} />
+                  : <PointRows test={test} step={step} route={route} existing={existing[existKey]} onValue={setValue} onActive={setActive} onDone={verder} curKey={step.key} />)}
               </>
             )}
 
@@ -442,15 +479,22 @@ export default function ScanReview() {
   )
 }
 
-function StepWarnings({ step, student, duplicate, changes }) {
-  const routeMismatch = student && step.route && student.route !== step.route
+function StepWarnings({ step, student, duplicate, changes, route, currentRoute, isOpdracht }) {
+  const routeMismatch = student && step.route && route && route !== step.route
   const lines = []
   if (step.lostStudent && !step.studentId) lines.push('De leerling van dit blad bestaat niet meer in Rubricmaker. Kies de leerling.')
   if (step.blank && !step.studentId) lines.push('Blanco blad: kies de leerling.')
   if (duplicate) lines.push('Deze leerling staat er twee keer in voor deze toets. Wat je het laatst opslaat telt; gebruik Overslaan voor het verkeerde blad.')
   if (step.duplicatePage) lines.push('Een blad van deze leerling is twee keer gescand; de laatste is gebruikt.')
   if (step.missingPages?.length) lines.push(`Blad ${step.missingPages.join(', ')} ontbreekt in de scan.`)
-  if (routeMismatch) lines.push(`Dit blad is voor route ${step.route}, de leerling heeft nu route ${student.route}. Alleen de opgaven van route ${student.route} worden opgeslagen.`)
+  if (routeMismatch) {
+    lines.push(isOpdracht
+      ? `Dit blad is voor route ${step.route}, de leerling wordt beoordeeld met route ${route}. Kies zelf een niveau bij criteria die niet op het blad staan; aangekruiste criteria buiten route ${route} tellen niet mee.`
+      : `Dit blad is voor route ${step.route}, de leerling wordt nagekeken met route ${route}. Vul de opgaven die niet op het blad staan zelf in; kruisjes buiten route ${route} worden bewaard als n.v.t.`)
+  }
+  if (student && route && currentRoute && route !== currentRoute) {
+    lines.push(`Bij Verder krijgt ${student.name} route ${route} vanaf deze toets. Eerdere toetsen houden route ${currentRoute}. Een beoordeling die er al is voor deze toets wordt opnieuw berekend.`)
+  }
   if (step.fallback === 'layout') lines.push('De QR-code was niet te gebruiken: gelezen met de laatst geprinte indeling. Kijk of de kaders op de hokjes vallen.')
   if (step.fallback === 'none') lines.push('Geen geprinte indeling gevonden: vul de punten zelf in, de scan staat ernaast.')
   lines.push(...changes)
@@ -469,13 +513,10 @@ const ROW_STYLE = status => ({
 
 // Toets: one number field per opgave. Type a digit or use ↑/↓; Enter or Tab goes to
 // the next opgave, Enter on the last one is Verder.
-function PointRows({ test, step, student, existing, onValue, onActive, onDone, curKey }) {
+function PointRows({ test, step, route, existing, onValue, onActive, onDone, curKey }) {
   const refs = useRef([])
-  const route = student?.route ?? step.route
-  const rows = test.questions
-    .map((q, i) => ({ q, n: i + 1 }))
-    .filter(({ q }) => step.items[q.id] || (step.fallback === 'none' && (q.routes || []).includes(route)))
-    .filter(({ q }) => !route || (q.routes || []).includes(route))
+  const { rows: list, extra } = routeRows(test, step, route)
+  const rows = list.map(({ item, n, onSheet }) => ({ q: item, n, onSheet }))
   useEffect(() => {
     const t = setTimeout(() => { refs.current[0]?.focus(); refs.current[0]?.select() }, 50)
     return () => clearTimeout(t)
@@ -486,8 +527,8 @@ function PointRows({ test, step, student, existing, onValue, onActive, onDone, c
     <>
       <table style={{ width: '100%', fontSize: 14, marginTop: 12 }}>
         <tbody>
-          {rows.map(({ q, n }, i) => {
-            const it = step.items[q.id] || { value: null, status: 'empty' }
+          {rows.map(({ q, n, onSheet }, i) => {
+            const it = step.items[q.id] || { value: null, status: 'empty', reason: onSheet ? null : 'Staat niet op dit blad: vul zelf in' }
             const over = it.value != null && it.value > q.max_score
             const status = over ? 'check' : it.edited ? 'ok' : it.status
             const now = existing?.[q.id]
@@ -529,23 +570,25 @@ function PointRows({ test, step, student, existing, onValue, onActive, onDone, c
         </tbody>
       </table>
       <div style={{ marginTop: 8, fontWeight: 600 }}>Totaal {total} / {max}</div>
+      <OffRoute extra={extra} route={route} label={x => `${x.n}. `} text={x => x.item.description} value={x => `${x.value} / ${x.item.max_score}`} note="bewaard als n.v.t." />
     </>
   )
 }
 
 // Grote opdracht: Niet / Voldoende / Goed per criterium. ↑/↓ changes the level,
 // Enter goes to the next criterium, Enter on the last one is Verder.
-function LevelRows({ test, step, existing, onValue, onActive, onDone, curKey }) {
+function LevelRows({ test, step, route, existing, onValue, onActive, onDone, curKey }) {
   const refs = useRef([])
-  const rows = allCriteria(test).filter(({ criterion }) => step.items[criterion.id] || step.fallback === 'none')
+  const { rows: list, extra } = routeRows(test, step, route)
+  const rows = list.map(({ item, onSheet }) => ({ criterion: item, onSheet }))
   useEffect(() => {
     const t = setTimeout(() => refs.current[0]?.focus(), 50)
     return () => clearTimeout(t)
   }, [curKey])
   return (
     <div style={{ marginTop: 12 }}>
-      {rows.map(({ criterion }, i) => {
-        const it = step.items[criterion.id] || { value: null, status: 'empty' }
+      {rows.map(({ criterion, onSheet }, i) => {
+        const it = step.items[criterion.id] || { value: null, status: 'empty', reason: onSheet ? null : 'Staat niet op dit blad: kies zelf' }
         const status = it.edited ? 'ok' : it.status
         const idx = LEVELS.findIndex(l => l.key === it.value)
         const now = existing?.[criterion.id]
@@ -575,6 +618,23 @@ function LevelRows({ test, step, existing, onValue, onActive, onDone, curKey }) 
           </div>
         )
       })}
+      <OffRoute extra={extra} route={route} label={() => ''} text={x => x.item.name} value={x => LEVEL_BY_KEY[x.value]?.label ?? x.value} note="telt niet mee" />
+    </div>
+  )
+}
+
+// Ticks on the sheet for items outside the route: grey, for information only.
+function OffRoute({ extra, route, label, text, value, note }) {
+  if (!extra.length) return null
+  return (
+    <div data-off-route style={{ marginTop: 14, padding: '8px 10px', background: '#f3f4f6', borderRadius: 6, color: '#6b7280', fontSize: 13 }}>
+      <div style={{ fontWeight: 600, marginBottom: 4 }}>Op het blad, niet in route {route} ({note})</div>
+      {extra.map(x => (
+        <div key={x.item.id} style={{ display: 'flex', gap: 8, justifyContent: 'space-between', padding: '2px 0' }}>
+          <span>{label(x)}<MathText text={text(x)} /></span>
+          <span style={{ whiteSpace: 'nowrap' }}>{value(x)}</span>
+        </div>
+      ))}
     </div>
   )
 }

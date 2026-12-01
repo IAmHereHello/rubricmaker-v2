@@ -1,6 +1,7 @@
 import { solveHomography, applyHomography } from '../utils/homography.js'
 import { groupPages, openItems } from '../utils/scanGroups.js'
 import { pickOne } from '../utils/scanReader.js'
+import { routeRows, missingRequired, routesOf } from '../utils/scanImportLogic.js'
 
 describe('homography', () => {
   it('maps the four points exactly and keeps lines straight', () => {
@@ -65,5 +66,37 @@ describe('groupPages', () => {
     const rs = groupPages([page(1, { student_id: 5 }), page(2, { student_id: 5 })])
     expect(rs).toHaveLength(1)
     expect(rs[0].duplicate).toBe(true)
+  })
+})
+
+describe('route of the leerling differs from the sheet', () => {
+  const test = {
+    grading_method: 'cijfer',
+    questions: [
+      { id: 1, max_score: 3, routes: ['oranje', 'geel', 'blauw'] },
+      { id: 2, max_score: 2, routes: ['blauw'] },
+      { id: 3, max_score: 4, routes: ['geel'] },
+    ],
+  }
+  const step = { route: 'blauw', items: { 1: { value: 2 }, 2: { value: 1 } } }
+
+  it('same route: only the items on the sheet', () => {
+    const r = routeRows(test, step, 'blauw')
+    expect(r.rows.map(x => x.item.id)).toEqual([1, 2])
+    expect(r.extra).toEqual([])
+    expect(missingRequired(test, step, 'blauw')).toEqual([])
+  })
+
+  it('other route: adds items not on the sheet, ticks outside the route go to extra', () => {
+    const r = routeRows(test, step, 'geel')
+    expect(r.rows.map(x => [x.item.id, x.onSheet])).toEqual([[1, true], [3, false]])
+    expect(r.extra.map(x => x.item.id)).toEqual([2])
+    expect(missingRequired(test, step, 'geel').map(x => x.item.id)).toEqual([3])
+    expect(missingRequired(test, { ...step, items: { ...step.items, 3: { value: 0 } } }, 'geel')).toEqual([])
+  })
+
+  it('routesOf lists only routes with opgaven', () => {
+    expect(routesOf(test)).toEqual(['oranje', 'geel', 'blauw'])
+    expect(routesOf({ ...test, questions: [test.questions[1]] })).toEqual(['blauw'])
   })
 })
