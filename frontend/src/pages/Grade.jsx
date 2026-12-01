@@ -149,6 +149,28 @@ export default function Grade() {
     }
   }
 
+  // A student without any points in this nakijkronde: take them out of the stack, they
+  // become an inhaler (Inhalers page). Then continue where grading is open.
+  const hasPoints = st => !!st && Object.values(scores).some(sc => sc.student_id === st.id && !sc.excluded && sc.points !== null && sc.points !== undefined)
+
+  async function handleMakeInhaler(student) {
+    if (routeBusy || saving) return
+    setError('')
+    try {
+      const res = await api.makeInhaler(id, student.id)
+      const updated = { ...session, student_order: res.student_order, dismissed_inhalers: res.dismissed_inhalers }
+      const scoreMap = Object.fromEntries(Object.entries(scoresRef.current).filter(([, sc]) => sc.student_id !== student.id))
+      scoresRef.current = scoreMap
+      setScores(scoreMap)
+      setSession(updated)
+      setInputVal('')
+      enterMode(updated, test, students, scoreMap)
+      setSkipNotice(`${student.name} is inhaler voor deze toets en staat nu bij Inhalers.`)
+    } catch (e) {
+      setError(api.errorText(e, 'Inhaler maken mislukt.'))
+    }
+  }
+
   // Switch between per vraag and per leerling. All scores stay; a typed score is saved first.
   async function switchMode(mode) {
     if (switching || !session || session.grading_mode === mode) return
@@ -1356,6 +1378,9 @@ export default function Grade() {
               onSwitch={r => handleRouteSwitch(currentStudent, r)}
               busy={routeBusy || saving}
             />
+            {!fixQueue && !hasPoints(currentStudent) && inputVal === '' && (
+              <InhalerButton name={currentStudent.name} onConfirm={() => handleMakeInhaler(currentStudent)} />
+            )}
             <span className="grade-progress">
               {fixQueue
                 ? `${fixReturn ? 'Nieuwe route' : 'Inhalen'}: ${fixPos + 1} van ${fixQueue.length} — Vraag ${curQIdx + 1}`
@@ -1531,6 +1556,30 @@ export default function Grade() {
 }
 
 // ── Warning after a route switch (stays until closed) ───────────────────────────
+
+// Small grey button with an inline confirmation.
+function InhalerButton({ name, onConfirm }) {
+  const [ask, setAsk] = useState(false)
+  const [busy, setBusy] = useState(false)
+  if (!ask) {
+    return (
+      <button type="button" className="btn btn-secondary btn-sm" data-inhaler onClick={() => setAsk(true)}
+        title="Deze leerling heeft nog geen punten: zet hem bij Inhalers">
+        Inhaler
+      </button>
+    )
+  }
+  return (
+    <span className="route-picker-pop" style={{ position: 'static', display: 'inline-flex', gap: 8, alignItems: 'center', padding: '6px 10px' }}>
+      <span style={{ fontSize: 13 }}>{name} wordt inhaler voor deze toets.</span>
+      <button type="button" className="btn btn-primary btn-sm" disabled={busy} data-inhaler-ok
+        onClick={async () => { setBusy(true); try { await onConfirm() } finally { setBusy(false); setAsk(false) } }}>
+        Inhaler maken
+      </button>
+      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAsk(false)}>Annuleren</button>
+    </span>
+  )
+}
 
 function RouteNotice({ text, onClose }) {
   if (!text) return null

@@ -217,6 +217,26 @@ def switch_student_route(id: int, student_id: int, body: StudentRouteUpdate, db:
     }
 
 
+@router.post("/{id}/student/{student_id}/inhaler")
+def make_inhaler(id: int, student_id: int, db: DBSession = Depends(get_db)):
+    """Take a student without any points out of the stack: they become an inhaler.
+    Empty score rows (n.v.t. placeholders) and an empty grade are removed."""
+    obj = db.query(SessionModel).filter(SessionModel.id == id).first()
+    if not obj:
+        raise HTTPException(404, "Sessie niet gevonden")
+    scores = db.query(Score).filter(Score.session_id == id, Score.student_id == student_id).all()
+    if any(sc.points is not None and not sc.excluded for sc in scores):
+        raise HTTPException(409, "Deze leerling heeft al punten in deze nakijkronde.")
+    for sc in scores:
+        db.delete(sc)
+    db.query(StudentGrade).filter(StudentGrade.session_id == id, StudentGrade.student_id == student_id).delete()
+    obj.student_order = [sid for sid in (obj.student_order or []) if sid != student_id]
+    obj.dismissed_inhalers = [sid for sid in (obj.dismissed_inhalers or []) if sid != student_id]
+    db.commit()
+    db.refresh(obj)
+    return {"student_order": obj.student_order, "dismissed_inhalers": obj.dismissed_inhalers}
+
+
 @router.post("/{id}/dismiss-inhaler")
 def dismiss_inhaler(id: int, body: InhalerDismissBody, db: DBSession = Depends(get_db)):
     obj = db.query(SessionModel).filter(SessionModel.id == id).first()
