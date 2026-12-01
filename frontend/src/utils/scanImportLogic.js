@@ -2,7 +2,7 @@
 // warnings, and storing one checked leerling in a nakijkronde.
 import * as api from '../api.js'
 import { computeGrade, withSessionRoutes } from './gradingLogic.js'
-import { allCriteria, partOf, partsPresent } from './opdracht.js'
+import { allCriteria, partOf, partsPresent, applies, ROUTES } from './opdracht.js'
 
 export const NEW = 'new'
 
@@ -18,29 +18,64 @@ export const firstIndex = step => (step.kind === 'rubric' ? Math.min(...step.pag
 export const isDone = step => step.status === 'saved' || step.status === 'skipped'
 
 // The rubric was changed after this sheet was printed: say what doesn't match.
-export function rubricChanges(r, test, student) {
+export function rubricChanges(r, test, route) {
   if (!test || r.fallback === 'none') return []
   const out = []
   const onSheet = new Set(Object.keys(r.items))
   if (test.grading_method === 'opdracht') {
     const crits = allCriteria(test)
     const known = new Set(crits.map(({ criterion }) => String(criterion.id)))
-    for (const { criterion } of crits) if (!onSheet.has(String(criterion.id))) out.push(`Criterium "${criterion.name}" staat niet op dit blad (toegevoegd na het printen).`)
+    const otherRoute = route && r.route && route !== r.route
+    for (const { criterion } of crits) if (!onSheet.has(String(criterion.id)) && (!route || applies(criterion, route)) && !otherRoute) out.push(`Criterium "${criterion.name}" staat niet op dit blad (toegevoegd na het printen).`)
     if ([...onSheet].some(id => !known.has(id))) out.push('Een criterium op dit blad bestaat niet meer in de rubric en wordt overgeslagen.')
     return out
   }
-  const route = student?.route ?? r.route
+  const otherRoute = route && r.route && route !== r.route   // handled by routeRows
   const known = new Set(test.questions.map(q => String(q.id)))
   test.questions.forEach((q, i) => {
     const it = r.items[q.id]
     if (!it) {
-      if (!route || (q.routes || []).includes(route)) out.push(`Opgave ${i + 1} staat niet op dit blad (toegevoegd na het printen).`)
+      if (!otherRoute && (!route || (q.routes || []).includes(route))) out.push(`Opgave ${i + 1} staat niet op dit blad (toegevoegd na het printen).`)
     } else if (it.value != null && it.value > q.max_score) {
       out.push(`Opgave ${i + 1}: ${it.value} aangekruist, het maximum is nu ${q.max_score}.`)
     }
   })
   if ([...onSheet].some(id => !known.has(id))) out.push('Een opgave op dit blad bestaat niet meer in de rubric en wordt overgeslagen.')
   return out
+}
+
+// Routes that have at least one opgave (toets) or criterium (Grote opdracht).
+export function routesOf(test) {
+  if (test.grading_method === 'opdracht') return ROUTES.filter(r => allCriteria(test).some(({ criterion }) => applies(criterion, r)))
+  return ROUTES.filter(r => test.questions.some(q => (q.routes || []).includes(r)))
+}
+
+// What the check screen shows for a step graded with `route`.
+// rows: opgaven/criteria of the route ({ item, n, onSheet }); when the sheet was printed
+// for another route, items of the route that are not on the sheet are added (empty).
+// extra: ticked items on the sheet outside the route (shown grey, not counted).
+export function routeRows(test, step, route) {
+  const otherRoute = !!(route && step.route && route !== step.route)
+  const list = test.grading_method === 'opdracht'
+    ? allCriteria(test).map(({ criterion }, i) => ({ item: criterion, n: i + 1, inRoute: !route || applies(criterion, route) }))
+    : test.questions.map((q, i) => ({ item: q, n: i + 1, inRoute: !route || (q.routes || []).includes(route) }))
+  const rows = [], extra = []
+  for (const x of list) {
+    const read = step.items[x.item.id]
+    const onSheet = !!read
+    if (x.inRoute) {
+      if (onSheet || otherRoute || step.fallback === 'none') rows.push({ item: x.item, n: x.n, onSheet })
+    } else if (onSheet && read.value != null) {
+      extra.push({ item: x.item, n: x.n, value: read.value })
+    }
+  }
+  return { rows, extra, otherRoute }
+}
+
+// Items of the route that are not on the sheet and still empty: must be filled in.
+export const missingRequired = (test, step, route) => {
+  const { rows, otherRoute } = routeRows(test, step, route)
+  return otherRoute ? rows.filter(r => !r.onSheet && (step.items[r.item.id]?.value ?? null) === null) : []
 }
 
 // Readings for a page that couldn't be read automatically: every item empty.
@@ -64,22 +99,36 @@ export async function createTargetSession(test, className) {
 
 // Store one checked leerling: what is in the fields is saved (empty fields leave
 // existing points alone). The beoordeling is recalculated unless it was set by hand.
-export async function saveStep(sid, test, step, student) {
-  if (test.grading_method === 'opdracht') return saveOpdracht(sid, test, step)
+// `route` is the route the leerling is graded with (may differ from the sheet's).
+// Ticks outside the route are kept as n.v.t., like a route switch while grading.
+export async function saveStep(sid, test, step, student, route) {
+  if (test.grading_method === 'opdracht') return saveOpdracht(sid, test, step, route)
   const [session, scores, grades] = await Promise.all([api.getSession(sid), api.getSessionScores(sid), api.getSessionGrades(sid)])
   const scoreMap = {}
   for (const s of scores) scoreMap[`${s.question_id}-${s.student_id}`] = s
-  const [st] = withSessionRoutes([student], session)
+  const st = route ? { ...student, route } : withSessionRoutes([student], session)[0]
   for (const q of test.questions) {
     const k = `${q.id}-${st.id}`
     const prev = scoreMap[k]
+    const read = step.items[q.id]
+    const hasRead = read && read.value !== null && read.value !== undefined && read.value <= q.max_score
     if ((q.routes || []).includes(st.route)) {
-      const read = step.items[q.id]
-      if (!read || read.value === null || read.value === undefined || read.value > q.max_score) continue
+      if (!hasRead) {
+        // Points hidden by an earlier route switch count again
+        if (prev && prev.excluded && prev.points != null) {
+          scoreMap[k] = await api.upsertScore({ session_id: sid, student_id: st.id, question_id: q.id, points: prev.points, excluded: false, comment: prev.comment ?? null })
+        }
+        continue
+      }
       if (prev && prev.points === read.value && !prev.excluded) continue
       scoreMap[k] = await api.upsertScore({
         session_id: sid, student_id: st.id, question_id: q.id, points: read.value, excluded: false, comment: prev?.comment ?? null,
       })
+    } else if (hasRead) {
+      if (prev && prev.points === read.value && prev.excluded) continue
+      scoreMap[k] = await api.upsertScore({ session_id: sid, student_id: st.id, question_id: q.id, points: read.value, excluded: true, comment: prev?.comment ?? null })
+    } else if (prev && !prev.excluded) {
+      scoreMap[k] = await api.upsertScore({ session_id: sid, student_id: st.id, question_id: q.id, points: prev.points, excluded: true, comment: prev.comment ?? null })
     } else if (!prev) {
       scoreMap[k] = await api.upsertScore({ session_id: sid, student_id: st.id, question_id: q.id, points: null, excluded: true, comment: null })
     }
@@ -100,9 +149,9 @@ export async function saveStep(sid, test, step, student) {
   }
 }
 
-async function saveOpdracht(sid, test, step) {
+async function saveOpdracht(sid, test, step, route) {
   let data = await api.getOpdrachtSession(sid)
-  const crits = allCriteria(test)
+  const crits = allCriteria(test).filter(({ criterion }) => !route || applies(criterion, route))
   const sid2 = String(step.studentId)
   for (const part of ['groep', 'individueel']) {
     const read = crits.filter(({ section, criterion }) => partOf(section) === part && step.items[criterion.id]?.value)
