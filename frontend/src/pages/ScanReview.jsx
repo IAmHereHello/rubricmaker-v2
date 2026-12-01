@@ -76,6 +76,7 @@ export default function ScanReview() {
   const [done, setDone] = useState(null)         // list of saved nakijkrondes when finished
   const [active, setActive] = useState(null)     // item id with focus, lit up in the scan
   const [showRounds, setShowRounds] = useState(false)
+  const [askInhaler, setAskInhaler] = useState(false)   // all fields empty: inhaler?
   const [routeOverrides, setRouteOverrides] = useState({})   // nakijkronde id → { studentId: route }
 
   const studentById = useMemo(() => Object.fromEntries(students.map(s => [s.id, s])), [students])
@@ -179,6 +180,7 @@ export default function ScanReview() {
 
   function go(next, extra = {}) {
     setError('')
+    setAskInhaler(false)
     setActive(null)
     return persist({ ...state, ...extra, cur: next })
   }
@@ -229,6 +231,13 @@ export default function ScanReview() {
         : `Vul opgave ${missing.map(m => m.n).join(', ')} in: ${one ? 'die staat' : 'die staan'} niet op dit blad.`)
       return
     }
+    // Toets with nothing filled in (and nothing stored yet): ask whether this is an inhaler
+    if (test.grading_method !== 'opdracht' && !askInhaler) {
+      const { rows } = routeRows(test, step, route)
+      const empty = rows.every(({ item }) => (step.items[item.id]?.value ?? null) === null)
+      const stored = existKey ? Object.keys(existing[existKey] || {}).length > 0 : false
+      if (empty && !stored) { setAskInhaler(true); return }
+    }
     setBusy(true)
     setError('')
     try {
@@ -254,6 +263,23 @@ export default function ScanReview() {
       await advance(list, { targets })
     } catch (e) {
       setError(api.errorText(e, 'Opslaan mislukt. Probeer het opnieuw.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Lege scan: the leerling becomes an inhaler (not in the nakijkronde); counts as checked.
+  async function makeInhaler() {
+    if (!step || !student || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const sid = targetOf(step.testId, student.class_name)
+      // No nakijkronde yet: not being in one already makes the leerling an inhaler
+      if (sid !== NEW) await api.makeInhaler(Number(sid), student.id)
+      await advance(steps.map((x, i) => (i === cur ? { ...x, status: 'skipped', inhaler: true } : x)))
+    } catch (e) {
+      setError(api.errorText(e, 'Inhaler maken mislukt.'))
     } finally {
       setBusy(false)
     }
@@ -461,6 +487,16 @@ export default function ScanReview() {
             )}
           </div>
 
+          {askInhaler && step?.kind === 'rubric' && student && (
+            <div className="alert" data-ask-inhaler style={{ background: '#fff7ed', border: '1px solid #fdba74', color: '#9a3412', marginBottom: 12 }}>
+              <div style={{ marginBottom: 8 }}>Geen punten ingevuld. Is {student.name} een inhaler?</div>
+              <div className="gap-8">
+                <button className="btn btn-primary btn-sm" onClick={makeInhaler} disabled={busy} data-inhaler-yes>Ja, inhaler</button>
+                <button className="btn btn-secondary btn-sm" onClick={() => setAskInhaler(false)} disabled={busy}>Nee, punten invullen</button>
+              </div>
+            </div>
+          )}
+
           <div className="gap-8" style={{ flexWrap: 'wrap' }}>
             <button className="btn btn-secondary" onClick={back} disabled={cur === 0 || busy}>← Terug</button>
             <button className="btn btn-secondary" onClick={later} disabled={busy || steps.filter(s => !isDone(s)).length < 2} title="Deze stap blijft open en komt aan het eind terug">Later</button>
@@ -648,12 +684,13 @@ function StepList({ steps, cur, tests, studentById, onPick }) {
         const name = s.kind === 'rubric'
           ? `${s.studentId ? (studentById[s.studentId]?.name ?? 'Onbekend') : 'Leerling kiezen'} · ${tests[s.testId]?.name ?? ''}`
           : `${s.label} · ${s.kind === 'assign' ? 'QR onleesbaar' : 'niet gelezen'}`
+        const tag = s.inhaler ? ' · inhaler' : ''
         const colour = s.status === 'saved' ? '#16a34a' : s.status === 'skipped' ? '#9ca3af' : '#f59e0b'
         return (
           <button key={s.key} type="button" onClick={() => onPick(i)} data-step={i}
             style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%', textAlign: 'left', padding: '3px 4px', border: 'none', borderRadius: 4, cursor: 'pointer', background: i === cur ? '#eef2ff' : 'transparent', fontSize: 13 }}>
             <span style={{ width: 10, height: 10, borderRadius: 5, background: colour, flex: 'none' }} />
-            {name}
+            {name}{tag}
           </button>
         )
       })}
