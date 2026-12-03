@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api.js'
 import RouteBadge from '../components/RouteBadge.jsx'
 import RoutePicker from '../components/RoutePicker.jsx'
+import VersionPicker from '../components/VersionPicker.jsx'
+import { BASE, hasVersions, testVersions, questionsFor } from '../utils/versions.js'
 import MathText from '../components/MathText.jsx'
 import BackButton from '../components/BackButton.jsx'
 import { readPage } from '../utils/scanReader.js'
@@ -78,6 +80,7 @@ export default function ScanReview() {
   const [showRounds, setShowRounds] = useState(false)
   const [askInhaler, setAskInhaler] = useState(false)   // all fields empty: inhaler?
   const [routeOverrides, setRouteOverrides] = useState({})   // nakijkronde id → { studentId: route }
+  const [versionMap, setVersionMap] = useState({})           // nakijkronde id → { studentId: versie }
 
   const studentById = useMemo(() => Object.fromEntries(students.map(s => [s.id, s])), [students])
 
@@ -147,13 +150,24 @@ export default function ScanReview() {
   useEffect(() => {
     if (!targetSid || targetSid === NEW || routeOverrides[targetSid]) return
     api.getSession(Number(targetSid))
-      .then(s => setRouteOverrides(o => ({ ...o, [targetSid]: s.student_routes || {} })))
+      .then(s => {
+        setRouteOverrides(o => ({ ...o, [targetSid]: s.student_routes || {} }))
+        setVersionMap(o => ({ ...o, [targetSid]: s.student_versions || {} }))
+      })
       .catch(() => {})
   }, [targetSid])   // eslint-disable-line react-hooks/exhaustive-deps
 
   // Route the leerling has now in this toets, and the route chosen in this screen
   const currentRoute = student ? ((targetSid && targetSid !== NEW && routeOverrides[targetSid]?.[student.id]) || student.route) : null
   const route = step?.kind === 'rubric' ? (step.chosenRoute || currentRoute || step.route) : null
+  // Toetsversie: chosen here, else the one on the printed sheet, else what the leerling has now
+  const currentVersion = (student && targetSid && targetSid !== NEW && versionMap[targetSid]?.[student.id]) || BASE
+  const version = step?.kind === 'rubric' && test && hasVersions(test)
+    ? (step.chosenVersion || (testVersions(test).includes(step.version) ? step.version : null) || currentVersion)
+    : BASE
+  // The toets as in that versie (max. punten, texts)
+  const vtest = useMemo(() => (test && test.grading_method !== 'opdracht' && version !== BASE
+    ? { ...test, questions: questionsFor(test.questions, version) } : test), [test, version])
 
   const dupCount = useMemo(() => {
     const m = {}
@@ -220,7 +234,7 @@ export default function ScanReview() {
     if (!student) { setError('Kies eerst de leerling.'); return }
     if (!test) { setError('De toets van dit blad bestaat niet meer. Gebruik Overslaan.'); return }
     if (test.grading_method !== 'opdracht') {
-      const over = routeRows(test, step, route).rows.find(({ item: q }) => step.items[q.id]?.value != null && step.items[q.id].value > q.max_score)
+      const over = routeRows(vtest, step, route).rows.find(({ item: q }) => step.items[q.id]?.value != null && step.items[q.id].value > q.max_score)
       if (over) { setError(`Opgave ${over.n}: het maximum is ${over.item.max_score}.`); return }
     }
     const missing = missingRequired(test, step, route)
@@ -233,7 +247,7 @@ export default function ScanReview() {
     }
     // Toets with nothing filled in (and nothing stored yet): ask whether this is an inhaler
     if (test.grading_method !== 'opdracht' && !askInhaler) {
-      const { rows } = routeRows(test, step, route)
+      const { rows } = routeRows(vtest, step, route)
       const empty = rows.every(({ item }) => (step.items[item.id]?.value ?? null) === null)
       const stored = existKey ? Object.keys(existing[existKey] || {}).length > 0 : false
       if (empty && !stored) { setAskInhaler(true); return }
@@ -257,7 +271,13 @@ export default function ScanReview() {
         setRouteOverrides(o => ({ ...o, [sid]: res.student_routes || {} }))
         setStudents(list => list.map(x => (x.id === student.id ? { ...x, route: res.student?.route ?? route } : x)))
       }
-      await saveStep(sid, test, step, student, route)
+      // Versie chosen here or printed on the sheet: store it for this toets
+      const versionNow = versionMap[sid]?.[student.id] || BASE
+      if (hasVersions(test) && version !== versionNow) {
+        const res = await api.switchStudentVersion(sid, student.id, version)
+        setVersionMap(o => ({ ...o, [sid]: res.student_versions || {} }))
+      }
+      await saveStep(sid, vtest, step, student, route)
       setExisting(e => { const n = { ...e }; delete n[`${sid}|${step.testId}|${step.studentId}`]; return n })
       const list = steps.map((x, i) => (i === cur ? { ...x, status: 'saved', sessionId: sid } : x))
       await advance(list, { targets })
@@ -336,6 +356,7 @@ export default function ScanReview() {
       } else {
         list = steps.map((r, i) => (i === cur ? {
           kind: 'rubric', key: `m:${step.index}`, testId, route: page.sheet.route ?? st.route, studentId, blank: false,
+          version: page.sheet.layout?.version || null,
           pages: [page], missingPages: missingOf([page]), items: readings, fallback, status: 'open',
         } : r))
       }
@@ -383,7 +404,7 @@ export default function ScanReview() {
   const doneCount = steps.filter(isDone).length
   const isOpdracht = test?.grading_method === 'opdracht'
   const duplicate = step?.kind === 'rubric' && step.studentId && (dupCount[`${step.testId}|${step.studentId}`] || 0) > 1
-  const changes = step?.kind === 'rubric' ? rubricChanges(step, test, route) : []
+  const changes = step?.kind === 'rubric' ? rubricChanges(step, vtest, route) : []
   const pickStudent = step?.kind === 'rubric' && (step.blank || step.lostStudent || !step.studentId)
 
   return (
@@ -460,15 +481,21 @@ export default function ScanReview() {
                       hint="Wordt opgeslagen bij Verder en geldt vanaf deze toets. Eerdere toetsen houden hun route."
                     />
                   ) : step.route && <RouteBadge route={step.route} />}
+                  {student && test && (
+                    <VersionPicker test={test} value={version} disabled={busy}
+                                   onChange={v => editStep(x => ({ ...x, chosenVersion: v }))}
+                                   title="Versie die deze leerling heeft gemaakt; wordt opgeslagen bij Verder" />
+                  )}
                 </div>
                 <div className="text-muted" style={{ marginTop: 2 }}>
                   {test?.name ?? 'Toets bestaat niet meer'}{student && ` · klas ${student.class_name}`}
                   {step.pages.length > 1 && ` · ${step.pages.length} bladen`}
                 </div>
-                <StepWarnings step={step} student={student} duplicate={duplicate} changes={changes} route={route} currentRoute={currentRoute} isOpdracht={isOpdracht} />
+                <StepWarnings step={step} student={student} duplicate={duplicate} changes={changes} route={route} currentRoute={currentRoute} isOpdracht={isOpdracht}
+                              version={version} currentVersion={currentVersion} hasVersionsNow={!!test && hasVersions(test)} />
                 {test && (isOpdracht
                   ? <LevelRows test={test} step={step} route={route} existing={existing[existKey]} onValue={setValue} onActive={setActive} onDone={verder} curKey={step.key} />
-                  : <PointRows test={test} step={step} route={route} existing={existing[existKey]} onValue={setValue} onActive={setActive} onDone={verder} curKey={step.key} />)}
+                  : <PointRows test={vtest} step={step} route={route} existing={existing[existKey]} onValue={setValue} onActive={setActive} onDone={verder} curKey={step.key} />)}
               </>
             )}
 
@@ -515,7 +542,7 @@ export default function ScanReview() {
   )
 }
 
-function StepWarnings({ step, student, duplicate, changes, route, currentRoute, isOpdracht }) {
+function StepWarnings({ step, student, duplicate, changes, route, currentRoute, isOpdracht, version, currentVersion, hasVersionsNow }) {
   const routeMismatch = student && step.route && route && route !== step.route
   const lines = []
   if (step.lostStudent && !step.studentId) lines.push('De leerling van dit blad bestaat niet meer in Rubricmaker. Kies de leerling.')
@@ -530,6 +557,12 @@ function StepWarnings({ step, student, duplicate, changes, route, currentRoute, 
   }
   if (student && route && currentRoute && route !== currentRoute) {
     lines.push(`Bij Verder krijgt ${student.name} route ${route} vanaf deze toets. Eerdere toetsen houden route ${currentRoute}. Een beoordeling die er al is voor deze toets wordt opnieuw berekend.`)
+  }
+  if (hasVersionsNow && step.version && step.version !== version) {
+    lines.push(`Dit blad is geprint voor versie ${step.version}; je kijkt het na als versie ${version}. Controleer de punten tegen het antwoordmodel van versie ${version}.`)
+  }
+  if (hasVersionsNow && student && version !== currentVersion) {
+    lines.push(`Bij Verder krijgt ${student.name} versie ${version} voor deze toets (nu: ${currentVersion}). Punten blijven per opgave staan.`)
   }
   if (step.fallback === 'layout') lines.push('De QR-code was niet te gebruiken: gelezen met de laatst geprinte indeling. Kijk of de kaders op de hokjes vallen.')
   if (step.fallback === 'none') lines.push('Geen geprinte indeling gevonden: vul de punten zelf in, de scan staat ernaast.')

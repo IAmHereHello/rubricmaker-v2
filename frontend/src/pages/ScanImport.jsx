@@ -90,6 +90,7 @@ export default function ScanImport() {
         const lost = r.studentId && !known.has(r.studentId)
         const step = {
           kind: 'rubric', key: r.key, testId: r.testId, route: r.route,
+          version: r.pages.find(p => p.sheet.layout?.version)?.sheet.layout.version || null,
           studentId: lost ? null : r.studentId, blank: r.blank, lostStudent: !!lost, duplicatePage: !!r.duplicate,
           pages: r.pages.map(({ index: i, label, sheet, readings, nameImage }) => ({ index: i, label, sheet, readings, nameImage })),
           missingPages: r.missingPages, items: r.items, status: 'open',

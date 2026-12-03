@@ -128,6 +128,7 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
             "name": test.name,
             "grading_method": test.grading_method,
             "grade_config": test.grade_config,
+            "versions": V.test_versions(test),
         },
         "questions": [
             {

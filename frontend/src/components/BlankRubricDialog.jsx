@@ -5,8 +5,10 @@ import { BlankToetsRubric, BlankOpdrachtRubric, routesInUse } from './BlankRubri
 import { exportSheetsPDF } from '../utils/printSheets.js'
 import { ROUTES } from '../utils/opdracht.js'
 import { safeFileName } from '../utils/shareFiles.js'
+import { testVersions, hasVersions, alternate } from '../utils/versions.js'
 
 const BLANK = '__blank__'
+const ALTERNATE = '__alternate__'
 
 // "Print rubric" (⋮ menu at Toetsen): one PDF to fill in on paper, either one
 // rubric per leerling of a klas (name printed) or blank sheets per route.
@@ -20,6 +22,7 @@ export default function BlankRubricDialog({ testId, onClose }) {
   const [who, setWho] = useState(BLANK)   // class name or BLANK
   const [showAnswers, setShowAnswers] = useState(false)
   const [showGoals, setShowGoals] = useState(false)
+  const [versionChoice, setVersionChoice] = useState('A')   // a versie, or ALTERNATE (om en om)
   const [error, setError] = useState('')
   const [progress, setProgress] = useState(null)
   const [items, setItems] = useState(null)   // [{ key, route, student }] being rendered off-screen
@@ -40,6 +43,7 @@ export default function BlankRubricDialog({ testId, onClose }) {
   }, [testId])
 
   const isOpdracht = test?.grading_method === 'opdracht'
+  const withVersions = !!test && !isOpdracht && hasVersions(test)
   const empty = test && (isOpdracht ? routes.length === 0 : !(test.questions || []).length)
   const blank = who === BLANK
   const classStudents = blank ? [] : allStudents
@@ -51,9 +55,9 @@ export default function BlankRubricDialog({ testId, onClose }) {
     if (!items) return
     const timer = setTimeout(async () => {
       try {
-        const suffix = blank ? 'blanco' : who
+        const suffix = (blank ? 'blanco' : who) + (withVersions ? (versionChoice === ALTERNATE ? ' - versies om en om' : ` - versie ${versionChoice}`) : '')
         await exportSheetsPDF({
-          items: items.map(it => ({ element: refs.current[it.key]?.firstElementChild, student_id: it.student?.id, route: it.route })),
+          items: items.map(it => ({ element: refs.current[it.key]?.firstElementChild, student_id: it.student?.id, route: it.route, version: it.version })),
           filename: `${safeFileName(`${test.name} - ${suffix}`)}.pdf`,
           saveSheets: sheets => api.savePrintSheets(test.id, sheets),
           onProgress: (done, total) => setProgress({ done, total }),
@@ -75,12 +79,18 @@ export default function BlankRubricDialog({ testId, onClose }) {
   function start() {
     setError('')
     refs.current = {}
+    const vs = withVersions ? (versionChoice === ALTERNATE ? testVersions(test) : [versionChoice]) : [null]
     if (blank) {
       // A toets without routes on its questions prints one sheet with all questions.
+      // Om en om: one sheet per route for every versie.
       const rs = routes.length ? routes.filter(r => picked.has(r)) : [null]
-      setItems(rs.map(r => ({ key: `r-${r}`, route: r, student: null })))
+      setItems(vs.flatMap(v => rs.map(r => ({ key: `r-${r}-${v}`, route: r, student: null, version: v }))))
     } else {
-      setItems(classStudents.map(s => ({ key: `s-${s.id}`, route: routes.length ? s.route : null, student: s })))
+      const per = withVersions && versionChoice === ALTERNATE ? alternate(classStudents, testVersions(test)) : null
+      setItems(classStudents.map(s => ({
+        key: `s-${s.id}`, route: routes.length ? s.route : null, student: s,
+        version: withVersions ? (per ? per[s.id] : versionChoice) : null,
+      })))
     }
   }
 
@@ -111,6 +121,19 @@ export default function BlankRubricDialog({ testId, onClose }) {
                 {classes.map(c => <option key={c} value={c}>Per leerling van klas {c} (naam voorgedrukt)</option>)}
               </select>
             </div>
+
+            {withVersions && (
+              <div className="field" style={{ marginBottom: 12 }}>
+                <label>Versie</label>
+                <select value={versionChoice} onChange={e => setVersionChoice(e.target.value)} disabled={busy}>
+                  {testVersions(test).map(v => <option key={v} value={v}>Versie {v}</option>)}
+                  <option value={ALTERNATE}>{blank ? 'Alle versies (per versie een blad)' : `Om en om verdelen (${testVersions(test).join(', ')} op naamvolgorde)`}</option>
+                </select>
+                <div className="text-muted" style={{ fontSize: 12, marginTop: 4 }}>
+                  De versie staat op het blad en in de QR-code: bij het importeren van de scan krijgt de leerling die versie.
+                </div>
+              </div>
+            )}
 
             {!isOpdracht && (
               <div style={{ marginBottom: 12 }}>
@@ -157,7 +180,7 @@ export default function BlankRubricDialog({ testId, onClose }) {
         <div style={{ position: 'fixed', left: '-9999px', top: 0, zIndex: -1 }}>
           {items.map(it => (
             <div key={it.key} ref={el => { refs.current[it.key] = el }}>
-              <Sheet test={test} route={it.route} student={it.student} showAnswers={showAnswers} showGoals={showGoals} />
+              <Sheet test={test} route={it.route} student={it.student} version={it.version} showAnswers={showAnswers} showGoals={showGoals} />
             </div>
           ))}
         </div>

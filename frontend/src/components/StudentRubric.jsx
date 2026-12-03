@@ -3,6 +3,7 @@ import { GoalRequirement, GoalSummary } from './LearningGoals.jsx'
 import { LEVEL_LABELS } from '../constants.js'
 import { STAR_VALUE, isCijferGrade, gradeLabel, formatCijferFormula, formatCijfer, displayCijfer, learningGoalResults, gradeExplanation } from '../utils/gradingLogic.js'
 import MathText from './MathText.jsx'
+import { questionsFor } from '../utils/versions.js'
 
 const GRADE_STYLES = {
   expert: { background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' },
@@ -36,7 +37,9 @@ const PAGE_STYLE = {
   boxSizing: 'border-box',
 }
 
-export default function StudentRubric({ student, test, session, questions, scores, grade, showCijfer, showGoalsPage = true }) {
+export default function StudentRubric({ student, test, session, questions: allQuestions, scores, grade, showCijfer, showGoalsPage = true }) {
+  // The opgaven as in the student's toetsversie (text, answer, points, leerdoel)
+  const questions = questionsFor(allQuestions, student.version)
   const applicable = questions.filter(q => !scores[`${student.id}|${q.id}`]?.excluded)
 
   let totalScored = 0, totalMax = 0
@@ -113,6 +116,9 @@ export default function StudentRubric({ student, test, session, questions, score
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 5 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <RouteBadge route={student.route} />
+            {(test.versions || []).length > 1
+              ? <span style={{ padding: '3px 8px', borderRadius: 4, fontWeight: 700, fontSize: 12, background: '#ede9fe', color: '#5b21b6', border: '1px solid #c4b5fd' }}>Versie {student.version || 'A'}</span>
+              : null}
             {!isCijferTest && grade?.grade && GRADE_STYLES[grade.grade] && (
               <span style={{ padding: '4px 12px', borderRadius: 4, fontWeight: 700, fontSize: 12, ...GRADE_STYLES[grade.grade] }}>
                 {gradeLabel(grade.grade)}

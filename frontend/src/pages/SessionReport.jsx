@@ -4,6 +4,7 @@ import * as api from '../api.js'
 import BackButton from '../components/BackButton.jsx'
 import RouteBadge from '../components/RouteBadge.jsx'
 import { LEVEL_LABELS } from '../constants.js'
+import { vq, questionsFor } from '../utils/versions.js'
 import { displayCijfer, formatCijfer, gradeLabel, computeGrade, isCijferGrade, learningGoalResults } from '../utils/gradingLogic.js'
 import { exportRubricsPDF, exportRubricsZip } from '../utils/exportRubric.js'
 import StudentRubric from '../components/StudentRubric.jsx'
@@ -47,12 +48,17 @@ function computeGoals(questions, scores, studentId) {
   }
 }
 
+// The opgaven as in the student's toetsversie
+const qsOf = (data, student) => questionsFor(data.questions, student?.version)
+const manyVersions = data => (data.versions || []).length > 1
+
 function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
   const student = data.students.find(s => s.id === selectedId)
+  const questions = qsOf(data, student)
 
   let totalScored = 0, totalMax = 0
   if (student) {
-    data.questions.forEach(q => {
+    questions.forEach(q => {
       const sc = data.scores[`${student.id}|${q.id}`]
       if (sc && !sc.excluded && sc.points !== null && sc.points !== undefined) {
         totalScored += sc.points
@@ -62,7 +68,7 @@ function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
   }
 
   const { achieved: goalsAchieved, total: goalsTotal } = student
-    ? computeGoals(data.questions, data.scores, student.id)
+    ? computeGoals(questions, data.scores, student.id)
     : { achieved: 0, total: 0 }
 
   return (
@@ -76,11 +82,14 @@ function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
             style={{ minWidth: 200 }}
           >
             {data.students.map(s => (
-              <option key={s.id} value={s.id}>{s.name} ({s.route})</option>
+              <option key={s.id} value={s.id}>{s.name} ({s.route}{manyVersions(data) ? `, versie ${s.version || 'A'}` : ''})</option>
             ))}
           </select>
         </div>
-        {student && <div style={{ alignSelf: 'flex-end' }}><RouteBadge route={student.route} /></div>}
+        {student && <div style={{ alignSelf: 'flex-end', display: 'flex', gap: 6 }}>
+          <RouteBadge route={student.route} />
+          {manyVersions(data) && <span className="version-badge">Versie {student.version || 'A'}</span>}
+        </div>}
         {totalMax > 0 && (
           <div style={{ alignSelf: 'flex-end', fontSize: 14 }}>
             Totaal: <strong>{totalScored}/{totalMax}</strong>
@@ -121,7 +130,7 @@ function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
             </tr>
           </thead>
           <tbody>
-            {data.questions.map(q => {
+            {questions.map(q => {
               const sc = data.scores[`${student.id}|${q.id}`]
               const isGoal = !!q.learning_goal && q.learning_goal_threshold != null
               const achieved = isGoal && sc && !sc.excluded && sc.points !== null && sc.points >= q.learning_goal_threshold
@@ -150,7 +159,7 @@ function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
 
       {student && (
         <div style={{ marginTop: 20 }}>
-          <GoalSummary goals={learningGoalResults(data.questions, data.scores, student.id)} fontSize={13} />
+          <GoalSummary goals={learningGoalResults(data.questions, data.scores, student.id, student.version)} fontSize={13} />
         </div>
       )}
     </div>
@@ -160,7 +169,7 @@ function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
 // Points and maximum over the graded, applicable questions of one student
 function studentTotals(data, studentId) {
   let scored = 0, max = 0
-  data.questions.forEach(q => {
+  qsOf(data, data.students.find(s => s.id === studentId)).forEach(q => {
     const sc = data.scores[`${studentId}|${q.id}`]
     if (sc && !sc.excluded && sc.points !== null && sc.points !== undefined) {
       scored += sc.points
@@ -185,15 +194,36 @@ function ClassView({ data }) {
     max: graded.reduce((acc, t) => acc + t.max, 0) / graded.length,
   } : null
 
-  const goalQuestions = data.questions.filter(q => q.learning_goal && q.learning_goal_threshold != null)
+  const allVersions = data.versions?.length ? data.versions : ['A']
+  const goalQuestions = allVersions.flatMap(v => questionsFor(data.questions, v)).filter(q => q.learning_goal && q.learning_goal_threshold != null)
   const hasGoals = goalQuestions.length > 0
 
   const studentGoals = {}
   data.students.forEach(s => {
-    studentGoals[s.id] = computeGoals(data.questions, data.scores, s.id)
+    studentGoals[s.id] = computeGoals(qsOf(data, s), data.scores, s.id)
   })
 
   const uniqueGoalNames = [...new Set(goalQuestions.map(q => q.learning_goal))]
+  const many = manyVersions(data)
+
+  // Average per opgave over the students shown. Versies can differ in max. punten: then
+  // the average is shown as a percentage.
+  function average(q) {
+    let total = 0, max = 0, count = 0
+    const maxes = new Set()
+    for (const s of data.students) {
+      const sc = data.scores[`${s.id}|${q.id}`]
+      if (!sc || sc.excluded || sc.points === null || sc.points === undefined) continue
+      const m = vq(q, s.version).max_score
+      total += sc.points
+      max += m
+      count++
+      maxes.add(m)
+    }
+    if (!count) return '—'
+    if (maxes.size > 1) return `${Math.round(total / max * 100)}%`
+    return `${formatNumber(total / count)}/${[...maxes][0]}`
+  }
   let classAvg = null
   if (hasGoals) {
     const studentsWithGoals = data.students.filter(s => studentGoals[s.id].total > 0)
@@ -220,6 +250,7 @@ function ClassView({ data }) {
                 <th key={s.id} style={colStyle}>
                   <div style={{ fontWeight: 700 }}>{s.name}</div>
                   <RouteBadge route={s.route} />
+                  {many && <div style={{ marginTop: 3 }}><span className="version-badge" style={{ fontSize: 10, padding: '2px 5px' }}>{s.version || 'A'}</span></div>}
                   {hasGoals && studentGoals[s.id].total > 0 && (
                     <div style={{ fontSize: 11, marginTop: 2, color: '#555' }}>
                       {studentGoals[s.id].achieved}/{studentGoals[s.id].total} LG
@@ -232,13 +263,13 @@ function ClassView({ data }) {
           </thead>
           <tbody>
             {data.questions.map((q, i) => {
-              const avg = data.class_averages[String(q.id)]
               const isGoal = !!q.learning_goal && q.learning_goal_threshold != null
               return (
                 <tr key={q.id}>
                   <td>
                     <span style={{ color: '#888', marginRight: 6, fontSize: 12 }}>{i + 1}.</span>
                     <span style={{ fontWeight: 500 }}><MathText text={q.description} /></span>
+                    {many && <span className="text-muted" style={{ fontSize: 11, marginLeft: 6 }}>(tekst versie A)</span>}
                     {isGoal && (
                       <span style={{ marginLeft: 6, fontSize: 11, background: '#e8f0fc', color: '#1a6ecc', borderRadius: 3, padding: '1px 4px' }}>
                         <MathText text={q.learning_goal} /> ≥{q.learning_goal_threshold}
@@ -252,19 +283,19 @@ function ClassView({ data }) {
                     )}
                   </td>
                   {data.students.map(s => {
+                    const sq = vq(q, s.version)
                     const sc = data.scores[`${s.id}|${q.id}`]
-                    const achieved = isGoal && sc && !sc.excluded && sc.points !== null && sc.points >= q.learning_goal_threshold
+                    const sGoal = !!sq.learning_goal && sq.learning_goal_threshold != null
+                    const achieved = sGoal && sc && !sc.excluded && sc.points !== null && sc.points >= sq.learning_goal_threshold
                     return (
                       <td key={s.id} style={colStyle}>
-                        <ScoreCell sc={sc} maxScore={q.max_score} />
-                        {isGoal && sc && !sc.excluded && sc.points !== null && goalBadge(achieved)}
+                        <ScoreCell sc={sc} maxScore={sq.max_score} />
+                        {sGoal && sc && !sc.excluded && sc.points !== null && goalBadge(achieved)}
                       </td>
                     )
                   })}
                   <td style={{ ...colStyle, background: '#eef2f8', fontWeight: 600 }}>
-                    {avg?.avg_points !== null && avg?.avg_points !== undefined
-                      ? `${formatNumber(avg.avg_points)}/${q.max_score}`
-                      : '—'}
+                    {average(q)}
                   </td>
                 </tr>
               )
@@ -496,6 +527,7 @@ export default function SessionReport() {
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const [showCijfer, setShowCijfer] = useState(false)
   const [showGoalsPage, setShowGoalsPage] = useState(true)
+  const [versionFilter, setVersionFilter] = useState('')   // '' = alle versies
   const rubricRefs = useRef({})
   const exportMenuRef = useRef(null)
 
@@ -589,6 +621,9 @@ export default function SessionReport() {
 
   if (!data) return <div className="page">{error || 'Laden...'}</div>
 
+  // Klassenoverzicht and Resultaten can show one versie
+  const shown = versionFilter ? { ...data, students: data.students.filter(s => (s.version || 'A') === versionFilter) } : data
+
   return (
     <div className="page">
       <div className="page-header">
@@ -674,6 +709,14 @@ export default function SessionReport() {
         >
           Resultaten
         </button>
+        {manyVersions(data) && view !== 'student' && (
+          <select value={versionFilter} onChange={e => setVersionFilter(e.target.value)} style={{ marginLeft: 'auto' }}>
+            <option value="">Alle versies</option>
+            {data.versions.map(v => (
+              <option key={v} value={v}>Versie {v} ({data.students.filter(s => (s.version || 'A') === v).length})</option>
+            ))}
+          </select>
+        )}
       </div>
 
       <div>
@@ -688,9 +731,11 @@ export default function SessionReport() {
             onEdit={handleEdit}
           />
         ) : view === 'results' ? (
-          <ResultsView data={data} grades={gradeMap} onEdit={handleEdit} />
+          <ResultsView data={shown} grades={gradeMap} onEdit={handleEdit} />
+        ) : shown.students.length === 0 ? (
+          <div className="card"><p className="text-muted">Geen leerlingen met versie {versionFilter}.</p></div>
         ) : (
-          <ClassView data={data} />
+          <ClassView data={shown} />
         )}
       </div>
 
