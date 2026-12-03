@@ -28,10 +28,11 @@ from sqlalchemy.orm import Session as DBSession
 from . import opdracht_logic, class_levels
 from .models import (
     OpdrachtEntry, OpdrachtGroup, OpdrachtGroupScore, OpdrachtScore, OpdrachtSessionState,
-    Question, Score, Session as SessionModel, SessionStudentRoute, Student, StudentGrade,
+    Question, Score, Session as SessionModel, SessionStudentRoute, SessionStudentVersion, Student, StudentGrade,
     StudentNote, StudentYearSnapshot, Test,
 )
 from .route_history import change_student_route, session_route_overrides
+from . import versions as V
 from .sharing import (
     RESULTS_FORMAT, RUBRIC_FORMAT, ROUTES, SharingError, _new_question, _now, compute_grade,
     ensure_share_ids, installation_id, is_opdracht, new_id, rubric_dict, teacher_name,
@@ -133,6 +134,7 @@ def class_file(db: DBSession, class_name, session_ids=None):
             "student_order": [skey[i] for i in (se.student_order or []) if i in skey],
             "dismissed_inhalers": [skey[i] for i in (se.dismissed_inhalers or []) if i in skey],
             "routes": {s.share_key: overrides.get(s.id, s.route) for s in students},
+            "versions": {skey[sid]: v for sid, v in V.session_versions(db, se.id).items() if sid in skey},
             "scores": [
                 {"student": skey[sc.student_id], "question": qkey[sc.question_id], "points": sc.points,
                  "excluded": bool(sc.excluded), "comment": sc.comment}
@@ -237,6 +239,7 @@ def read_class_file(data):
             raise SharingError("Het klasbestand is onvolledig.")
         seen.add(se["key"])
         se["routes"] = {k: v for k, v in (se.get("routes") or {}).items() if k in keys and v in ROUTES}
+        se["versions"] = {k: v for k, v in (se.get("versions") or {}).items() if k in keys and v in V.LETTERS}
         se["scores"] = [x for x in se.get("scores") or [] if isinstance(x, dict) and x.get("student") in keys]
         se["grades"] = [x for x in se.get("grades") or [] if isinstance(x, dict) and x.get("student") in keys
                         and not _empty(x.get("grade"))]
@@ -332,6 +335,13 @@ def _signature(rubric):
             "thr": q.get("learning_goal_threshold"),
         } for q in rubric.get("questions") or []), key=lambda x: str(x["k"]))
         sig = {"method": method, "config": cfg or None, "questions": qs}
+        versions = rubric.get("versions") or ["A"]
+        if len(versions) > 1:
+            # Only added when there are versies, so older signatures stay the same
+            sig["versions"] = versions
+            sig["vq"] = {str(q.get("share_key")): {v: {f: d.get(f) for f in ("max_score", "learning_goal", "learning_goal_threshold")}
+                                                  for v, d in sorted((q.get("versions") or {}).items())}
+                         for q in rubric.get("questions") or []}
     return json.dumps(sig, sort_keys=True)
 
 
@@ -361,7 +371,8 @@ def _create_test(db, rubric, info, inst):
     share_id = rubric["share_id"] if info["action"] == "new" else _copy_id(rubric)
     test = Test(name=info["name"], grading_method=rubric.get("grading_method"),
                 grade_config=copy.deepcopy(rubric.get("grade_config")), share_id=share_id,
-                levels=rubric.get("levels") or None)
+                levels=rubric.get("levels") or None,
+                versions=(rubric.get("versions") if len(rubric.get("versions") or []) > 1 else None))
     db.add(test)
     db.flush()
     for i, rq in enumerate(rubric["questions"]):
@@ -576,6 +587,10 @@ class Plan:
                 if not _empty(x.get("comment")) and x["comment"] != ((old.comment if old else None) or ""):
                     lines.append({"label": f"{lab} commentaar", "old": (old.comment if old else None) or None,
                                   "new": x["comment"]})
+            new_version = (se.get("versions") or {}).get(fkey) or V.BASE
+            old_version = V.session_versions(self.db, local.id).get(lstudent.id, V.BASE) if lstudent else V.BASE
+            if new_version != old_version and (lstudent or new_version != V.BASE):
+                lines.insert(0, {"label": "Versie", "old": old_version, "new": new_version})
             g = d["grade"]
             if g and (not lgrade or lgrade.grade != g["grade"] or (lgrade.stars or 0) != (g.get("stars") or 0)):
                 lines.append({"label": "Resultaat", "old": lgrade.grade if lgrade else None, "new": g["grade"],
@@ -837,6 +852,19 @@ def _set_route(db, session_id, student, route):
         db.add(SessionStudentRoute(session_id=session_id, student_id=student.id, route=route))
 
 
+def _set_version(db, session_id, student, version):
+    """Make this session use `version` for the student (no row = versie A)."""
+    row = db.query(SessionStudentVersion).filter(SessionStudentVersion.session_id == session_id,
+                                                 SessionStudentVersion.student_id == student.id).first()
+    if not version or version == V.BASE:
+        if row:
+            db.delete(row)
+    elif row:
+        row.version = version
+    else:
+        db.add(SessionStudentVersion(session_id=session_id, student_id=student.id, version=version))
+
+
 def _create_session(db, plan, se, test, smap, counts):
     session = SessionModel(
         test_id=test.id, class_name=plan.target, grading_mode=se.get("grading_mode") or "horizontal",
@@ -855,6 +883,9 @@ def _create_session(db, plan, se, test, smap, counts):
     for k, route in se["routes"].items():
         if k in smap:
             _set_route(db, session.id, smap[k], route)
+    for k, version in (se.get("versions") or {}).items():
+        if k in smap:
+            _set_version(db, session.id, smap[k], version)
     qid = {q.share_key: q.id for q in test.questions if q.share_key}
     for x in se["scores"]:
         if x["student"] not in smap:
@@ -923,7 +954,8 @@ def _merge_session_meta(local, se, smap, applied_ids):
 def _update_session(db, plan, se, local, test, smap, counts):
     qid = {q.share_key: q.id for q in test.questions if q.share_key}
     questions = [{"key": q.id, "max_score": q.max_score, "routes": q.routes or [], "learning_goal": q.learning_goal,
-                  "learning_goal_threshold": q.learning_goal_threshold} for q in test.questions]
+                  "learning_goal_threshold": q.learning_goal_threshold, "versions": q.versions or {}}
+                 for q in test.questions]
     grades = {g["student"]: g for g in se["grades"]}
     by_student = {}
     for x in se["scores"]:
@@ -935,6 +967,7 @@ def _update_session(db, plan, se, local, test, smap, counts):
         student = smap[fkey]
         applied.append(student.id)
         _set_route(db, local.id, student, se["routes"].get(fkey, student.route))
+        _set_version(db, local.id, student, (se.get("versions") or {}).get(fkey))
         existing = {sc.question_id: sc for sc in db.query(Score).filter(Score.session_id == local.id,
                                                                         Score.student_id == student.id)}
         changed = False
@@ -977,7 +1010,8 @@ def _update_session(db, plan, se, local, test, smap, counts):
             route = se["routes"].get(fkey, student.route)
             scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded}
                       for sc in db.query(Score).filter(Score.session_id == local.id, Score.student_id == student.id)}
-            new = compute_grade(route, questions, scores, test.grading_method, test.grade_config, lgrade.stars or 0)
+            new = compute_grade(route, questions, scores, test.grading_method, test.grade_config, lgrade.stars or 0,
+                                (se.get("versions") or {}).get(fkey))
             if new and new != lgrade.grade:
                 lgrade.grade = new
                 lgrade.needs_check = True

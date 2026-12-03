@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session as DBSession
 from .models import Score, Session as SessionModel, Student, StudentGrade, Test
 from .route_history import effective_routes
 from .sharing import _local_questions, compute_grade
+from .versions import session_versions
 
 
 def grade_changes(db: DBSession, test: Test, method, grade_config):
@@ -26,13 +27,15 @@ def grade_changes(db: DBSession, test: Test, method, grade_config):
             continue
         students = {s.id: s for s in db.query(Student).filter(Student.id.in_([g.student_id for g in grades])).all()}
         routes = effective_routes(db, session.id, students.values())
+        versions = session_versions(db, session.id)
         scores = {}
         for sc in db.query(Score).filter(Score.session_id == session.id).all():
             scores.setdefault(sc.student_id, {})[sc.question_id] = {"points": sc.points, "excluded": sc.excluded}
         for g in grades:
             student = students.get(g.student_id)
             route = routes.get(g.student_id)
-            new = compute_grade(route, questions, scores.get(g.student_id, {}), method, grade_config, g.stars or 0) \
+            new = compute_grade(route, questions, scores.get(g.student_id, {}), method, grade_config, g.stars or 0,
+                                versions.get(g.student_id)) \
                 if student and route else None
             if new is None or new == g.grade:
                 unchanged += 1

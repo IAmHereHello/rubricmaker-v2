@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..route_history import effective_routes
+from .. import versions as V
 from ..models import Student, Score, Question, Session as SessionModel, Test
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -11,11 +12,12 @@ DOMAINS = ["Algebra", "Meetkunde", "Rekenen", "Statistiek"]
 LEVELS = ["reproductie", "verbinding", "reflectie"]
 
 
-def _compute_radar(rows):
+def _compute_radar(rows, db):
     """Aggregate (Score, Question) pairs into domain and pyramid-level percentages.
     Skips excluded and ungraded scores. Returns pct=None for axes with no data."""
     domain_totals = {}
     level_totals = {}
+    vl = V.VersionLookup(db)
 
     for score, question in rows:
         if score.excluded or score.points is None:
@@ -25,13 +27,13 @@ def _compute_radar(rows):
         if domain not in domain_totals:
             domain_totals[domain] = {"scored": 0, "max": 0}
         domain_totals[domain]["scored"] += score.points
-        domain_totals[domain]["max"] += question.max_score
+        domain_totals[domain]["max"] += vl.max(score, question)
 
         level = question.pyramid_level
         if level not in level_totals:
             level_totals[level] = {"scored": 0, "max": 0}
         level_totals[level]["scored"] += score.points
-        level_totals[level]["max"] += question.max_score
+        level_totals[level]["max"] += vl.max(score, question)
 
     domain_scores = []
     for domain in DOMAINS:
@@ -79,6 +81,7 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
         )
 
     routes = effective_routes(db, session_id, students)
+    versions = V.session_versions(db, session_id)
     scores = db.query(Score).filter(Score.session_id == session_id).all()
 
     score_map = {}
@@ -93,15 +96,19 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
     for q in questions:
         total = 0
         count = 0
+        max_total = 0
         for s in students:
             sc = score_map.get(s.id, {}).get(q.id)
             if sc and not sc["excluded"] and sc["points"] is not None:
                 total += sc["points"]
+                max_total += V.max_score(q, versions.get(s.id))
                 count += 1
         class_avgs[str(q.id)] = {
             "avg_points": round(total / count, 1) if count else None,
             "max_score": q.max_score,
             "count": count,
+            # versies can differ in max. punten: the average as a percentage is comparable
+            "avg_pct": round(total / max_total * 100) if max_total else None,
         }
 
     scores_out = {}
@@ -133,10 +140,14 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
                 "routes": q.routes or [],
                 "learning_goal": q.learning_goal,
                 "learning_goal_threshold": q.learning_goal_threshold,
+                "answer": q.answer or "",
+                "versions": q.versions or {},
             }
             for q in questions
         ],
-        "students": [{"id": s.id, "name": s.name, "route": routes[s.id]} for s in students],
+        "versions": V.test_versions(test),
+        "students": [{"id": s.id, "name": s.name, "route": routes[s.id], "version": versions.get(s.id, V.BASE)}
+                     for s in students],
         "scores": scores_out,
         "class_averages": class_avgs,
     }
@@ -159,6 +170,7 @@ def student_timeline(student_id: int, db: Session = Depends(get_db)):
     )
 
     sessions_map = {}
+    vl = V.VersionLookup(db)
     for score, question, session, test in rows:
         if score.points is None:
             continue
@@ -177,12 +189,12 @@ def student_timeline(student_id: int, db: Session = Depends(get_db)):
         domain = question.domain or "onbekend"
         d = sessions_map[sid]["by_domain"].setdefault(domain, {"scored": 0, "max": 0})
         d["scored"] += score.points
-        d["max"] += question.max_score
+        d["max"] += vl.max(score, question)
 
         level = question.pyramid_level
         lv = sessions_map[sid]["by_level"].setdefault(level, {"scored": 0, "max": 0})
         lv["scored"] += score.points
-        lv["max"] += question.max_score
+        lv["max"] += vl.max(score, question)
 
     result = []
     for sid, sess in sorted(sessions_map.items(), key=lambda x: x[1]["created_at"]):
@@ -234,7 +246,7 @@ def student_radar(student_id: int, db: Session = Depends(get_db)):
         .all()
     )
 
-    domain_scores, level_scores = _compute_radar(rows)
+    domain_scores, level_scores = _compute_radar(rows, db)
 
     return {
         "student": {
@@ -274,7 +286,7 @@ def class_radar(class_name: str, db: Session = Depends(get_db)):
             .filter(Score.student_id.in_(student_ids), Score.excluded == False)
             .all()
         )
-        domain_scores, level_scores = _compute_radar(rows)
+        domain_scores, level_scores = _compute_radar(rows, db)
         result[route] = {
             "domain_scores": domain_scores,
             "level_scores": level_scores,

@@ -7,7 +7,9 @@ from ..models import Session as SessionModel, Score, Test as TestModel, Student 
 from .. import opdracht_logic
 from ..models import SessionStudentRoute
 from ..route_history import change_student_route, session_route_overrides
-from ..schemas import SessionCreate, SessionOut, SessionListOut, SessionOrderUpdate, SessionModeUpdate, InhalerDismissBody, StudentRouteUpdate
+from ..schemas import SessionCreate, SessionOut, SessionListOut, SessionOrderUpdate, SessionModeUpdate, InhalerDismissBody, StudentRouteUpdate, StudentVersionUpdate
+from .. import versions as V
+from ..sharing import _local_questions, compute_grade
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -79,6 +81,7 @@ def list_sessions(db: DBSession = Depends(get_db)):
             applicable_routes=applicable_routes,
             grading_mode=mode,
             student_routes=overrides,
+            student_versions=V.session_versions(db, s.id),
         ))
     return result
 
@@ -141,6 +144,7 @@ def get_session(id: int, db: DBSession = Depends(get_db)):
         "grading_mode": obj.grading_mode or "horizontal",
         "stack_closed": bool(obj.stack_closed),
         "student_routes": session_route_overrides(db, id),
+        "student_versions": V.session_versions(db, id),
         "scores": [
             {
                 "id": s.id,
@@ -217,6 +221,49 @@ def switch_student_route(id: int, student_id: int, body: StudentRouteUpdate, db:
     }
 
 
+@router.put("/{id}/student/{student_id}/version")
+def switch_student_version(id: int, student_id: int, body: StudentVersionUpdate, db: DBSession = Depends(get_db)):
+    """Put a student on another versie in this nakijkronde. Points stay per opgave; points
+    above the new max. are capped (student marked "te controleren"); a stored result is
+    calculated again."""
+    obj = db.query(SessionModel).filter(SessionModel.id == id).first()
+    if not obj:
+        raise HTTPException(404, "Sessie niet gevonden")
+    student = db.query(StudentModel).filter(StudentModel.id == student_id).first()
+    if not student:
+        raise HTTPException(404, "Student niet gevonden")
+    test = obj.test
+    if body.version not in V.test_versions(test):
+        raise HTTPException(400, "Deze versie bestaat niet.")
+    old_version = V.session_versions(db, id).get(student_id, V.BASE)
+    result = V.set_student_version(db, id, student_id, body.version, test.questions)
+    db.flush()
+
+    grade_change = None
+    grade = db.query(StudentGrade).filter(StudentGrade.session_id == id, StudentGrade.student_id == student_id).first()
+    if grade and old_version != body.version:
+        route = session_route_overrides(db, id).get(student.id, student.route)
+        scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded}
+                  for sc in db.query(Score).filter(Score.session_id == id, Score.student_id == student_id)}
+        new = compute_grade(route, _local_questions(db, test.id), scores, test.grading_method,
+                            test.grade_config, grade.stars or 0, body.version)
+        old = grade.grade
+        if new is not None and not grade.is_manual:
+            grade.grade = new
+        if result["capped"] or (new is not None and new != old):
+            grade.needs_check = True
+        grade_change = {"old": old, "new": grade.grade, "is_manual": bool(grade.is_manual), "auto": new}
+    elif grade and result["capped"]:
+        grade.needs_check = True
+
+    db.commit()
+    return {
+        "student_versions": V.session_versions(db, id),
+        "capped": result["capped"],
+        "grade_change": grade_change,
+    }
+
+
 @router.post("/{id}/student/{student_id}/inhaler")
 def make_inhaler(id: int, student_id: int, db: DBSession = Depends(get_db)):
     """Take a student without any points out of the stack: they become an inhaler.
@@ -230,6 +277,8 @@ def make_inhaler(id: int, student_id: int, db: DBSession = Depends(get_db)):
     for sc in scores:
         db.delete(sc)
     db.query(StudentGrade).filter(StudentGrade.session_id == id, StudentGrade.student_id == student_id).delete()
+    db.query(V.SessionStudentVersion).filter(V.SessionStudentVersion.session_id == id,
+                                             V.SessionStudentVersion.student_id == student_id).delete()
     obj.student_order = [sid for sid in (obj.student_order or []) if sid != student_id]
     obj.dismissed_inhalers = [sid for sid in (obj.dismissed_inhalers or []) if sid != student_id]
     db.commit()
@@ -258,6 +307,7 @@ def delete_session(id: int, db: DBSession = Depends(get_db)):
     db.query(Score).filter(Score.session_id == id).delete()
     db.query(StudentGrade).filter(StudentGrade.session_id == id).delete()
     db.query(SessionStudentRoute).filter(SessionStudentRoute.session_id == id).delete()
+    db.query(V.SessionStudentVersion).filter(V.SessionStudentVersion.session_id == id).delete()
     db.delete(obj)
     db.commit()
     return {"ok": True}

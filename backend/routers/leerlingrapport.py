@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import opdracht_logic
+from .. import versions as V
 from ..database import get_db
 from ..models import (
     Student, Score, Question, Session as SessionModel, Test, StudentGrade,
@@ -104,6 +105,7 @@ def leerlingrapport(student_id: int, db: Session = Depends(get_db)):
         .filter(Score.student_id == student_id)
         .all()
     )
+    vl = V.VersionLookup(db)
     per_session = {}        # session_id -> {scored, max}
     domain_tot = {}
     level_tot = {}
@@ -114,14 +116,14 @@ def leerlingrapport(student_id: int, db: Session = Depends(get_db)):
             continue
         t = per_session.setdefault(score.session_id, {"scored": 0, "max": 0})
         t["scored"] += score.points
-        t["max"] += question.max_score
+        t["max"] += vl.max(score, question)
         if question.domain:
             d = domain_tot.setdefault(question.domain, {"scored": 0, "max": 0})
             d["scored"] += score.points
-            d["max"] += question.max_score
+            d["max"] += vl.max(score, question)
         lv = level_tot.setdefault(question.pyramid_level, {"scored": 0, "max": 0})
         lv["scored"] += score.points
-        lv["max"] += question.max_score
+        lv["max"] += vl.max(score, question)
 
     results = []
     for sid, tot in per_session.items():
@@ -166,7 +168,7 @@ def leerlingrapport(student_id: int, db: Session = Depends(get_db)):
                     continue
                 b = bucket.setdefault(key, {"scored": 0, "max": 0, "others": set()})
                 b["scored"] += score.points
-                b["max"] += question.max_score
+                b["max"] += vl.max(score, question)
                 if peer.id != student.id:
                     b["others"].add(peer.id)
 
@@ -197,17 +199,20 @@ def leerlingrapport(student_id: int, db: Session = Depends(get_db)):
         if not test:
             continue
         route = route_in(sid, student)
+        version = vl.of(sid, student.id)
         goals = {}
         for q in sorted(test.questions, key=lambda q: q.order):
-            if not q.learning_goal or q.learning_goal_threshold is None:
+            goal = V.field(q, version, "learning_goal")
+            threshold = V.field(q, version, "learning_goal_threshold")
+            if not goal or threshold is None:
                 continue
             if route not in (q.routes or []):
                 continue
             sc = own_scores.get((sid, q.id))
             if sc is not None and sc.excluded:
                 continue
-            passed = sc is not None and sc.points is not None and sc.points >= q.learning_goal_threshold
-            goals.setdefault(q.learning_goal, []).append(passed)
+            passed = sc is not None and sc.points is not None and sc.points >= threshold
+            goals.setdefault(goal, []).append(passed)
         for name, passed_list in goals.items():
             attempts.append({
                 "name": name,

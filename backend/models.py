@@ -17,6 +17,7 @@ class Student(Base):
     grades = relationship("StudentGrade", back_populates="student", cascade="all, delete-orphan")
     year_snapshots = relationship("StudentYearSnapshot", back_populates="student", cascade="all, delete-orphan")
     session_routes = relationship("SessionStudentRoute", back_populates="student", cascade="all, delete-orphan")
+    session_versions = relationship("SessionStudentVersion", cascade="all, delete-orphan")
     opdracht_entries = relationship("OpdrachtEntry", cascade="all, delete-orphan")
     opdracht_scores = relationship("OpdrachtScore", cascade="all, delete-orphan")
     note = relationship("StudentNote", cascade="all, delete-orphan", uselist=False)
@@ -32,6 +33,7 @@ class Test(Base):
     grade_config = Column(JSON, nullable=True)        # points/goals: {oranje:{beheerst:N,expert:N},...}; cijfer: {cijfer:{multiplier:9,offset:1}}
     share_id = Column(String, nullable=True, index=True)  # "family id": copies of the same rubric on colleagues' computers share it
     levels = Column(JSON, nullable=True)  # leerjaar groups, e.g. ["2mhv", "3h"]; null = never set (auto-fill offered), [] = none
+    versions = Column(JSON, nullable=True)  # versies, e.g. ["A", "B"]; null = only A (see versions.py)
 
     questions = relationship(
         "Question", back_populates="test", cascade="all, delete-orphan",
@@ -55,6 +57,7 @@ class Question(Base):
     learning_goal = Column(String, nullable=True)             # goal name/label; groups questions under the same goal
     learning_goal_threshold = Column(Integer, nullable=True)  # min points to achieve this learning goal; null = not a goal
     share_key = Column(String, nullable=True)  # stable id of this vraag across shared copies of the rubric
+    versions = Column(JSON, nullable=True)     # other versies: {"B": {description, answer, max_score, learning_goal, learning_goal_threshold}}
 
     test = relationship("Test", back_populates="questions")
     scores = relationship("Score", back_populates="question", cascade="all, delete-orphan")
@@ -77,6 +80,7 @@ class Session(Base):
     scores = relationship("Score", back_populates="session", cascade="all, delete-orphan")
     grades = relationship("StudentGrade", back_populates="session", cascade="all, delete-orphan")
     student_routes = relationship("SessionStudentRoute", back_populates="session", cascade="all, delete-orphan")
+    student_versions = relationship("SessionStudentVersion", cascade="all, delete-orphan")
     opdracht_state = relationship("OpdrachtSessionState", cascade="all, delete-orphan", uselist=False)
     opdracht_groups = relationship("OpdrachtGroup", cascade="all, delete-orphan")
     opdracht_entries = relationship("OpdrachtEntry", cascade="all, delete-orphan")
@@ -99,6 +103,18 @@ class SessionStudentRoute(Base):
 
     session = relationship("Session", back_populates="student_routes")
     student = relationship("Student", back_populates="session_routes")
+
+
+class SessionStudentVersion(Base):
+    """The versie (B, C ...) a student made in one session. No row = versie A.
+    New table, so create_all() adds it; no migration needed."""
+    __tablename__ = "session_student_versions"
+    __table_args__ = (UniqueConstraint("session_id", "student_id", name="uq_session_student_version"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(Integer, ForeignKey("sessions.id"), nullable=False, index=True)
+    student_id = Column(Integer, ForeignKey("students.id"), nullable=False, index=True)
+    version = Column(String, nullable=False)
 
 
 class Score(Base):
