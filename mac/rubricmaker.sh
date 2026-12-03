@@ -462,10 +462,23 @@ install_version() { # commit-id
 
 # ---------- snelkoppeling ----------
 
+write_if_changed() { # bestand: schrijft stdin alleen weg als de inhoud anders is
+    local tmp
+    tmp="$(mktemp)"
+    cat > "$tmp"
+    if cmp -s "$tmp" "$1"; then rm -f "$tmp"; return 0; fi
+    cat "$tmp" > "$1"
+    rm -f "$tmp"
+    MAC_APP_CHANGED=1
+}
+
+# Pas de app alleen aan als er echt iets verandert. macOS kan het aanpassen van een app
+# die op dat moment draait blokkeren; dan stopte het script vroeger halverwege.
 create_mac_app() {
     [ "$IS_MAC" = 1 ] || return 0
+    MAC_APP_CHANGED=0
     mkdir -p "$MAC_APP/Contents/MacOS" "$MAC_APP/Contents/Resources"
-    cat > "$MAC_APP/Contents/Info.plist" <<'PLIST'
+    write_if_changed "$MAC_APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -481,19 +494,23 @@ create_mac_app() {
 </dict>
 </plist>
 PLIST
-    cat > "$MAC_APP/Contents/MacOS/Rubricmaker" <<LAUNCHER
+    write_if_changed "$MAC_APP/Contents/MacOS/Rubricmaker" <<LAUNCHER
 #!/bin/bash
 export RUBRICMAKER_HOME="$INSTALL_DIR"
 export RUBRICMAKER_BRANCH="$BRANCH"
 exec /bin/bash "$APP_DIR/mac/rubricmaker.sh" start
 LAUNCHER
-    chmod +x "$MAC_APP/Contents/MacOS/Rubricmaker"
-    if [ -f "$APP_DIR/mac/AppIcon.icns" ]; then
+    [ -x "$MAC_APP/Contents/MacOS/Rubricmaker" ] || chmod +x "$MAC_APP/Contents/MacOS/Rubricmaker"
+    if [ -f "$APP_DIR/mac/AppIcon.icns" ] && ! cmp -s "$APP_DIR/mac/AppIcon.icns" "$MAC_APP/Contents/Resources/AppIcon.icns"; then
         cp "$APP_DIR/mac/AppIcon.icns" "$MAC_APP/Contents/Resources/AppIcon.icns"
+        MAC_APP_CHANGED=1
     fi
     # Bureaublad-snelkoppeling (verwijst naar de app in ~/Applications).
-    ln -sfn "$MAC_APP" "$HOME/Desktop/Rubricmaker.app"
-    touch "$MAC_APP"
+    if [ "$(readlink "$HOME/Desktop/Rubricmaker.app" 2>/dev/null)" != "$MAC_APP" ]; then
+        ln -sfn "$MAC_APP" "$HOME/Desktop/Rubricmaker.app"
+    fi
+    if [ "$MAC_APP_CHANGED" = 1 ]; then touch "$MAC_APP"; fi
+    return 0
 }
 
 # ---------- vergrendeling (dubbel klikken) ----------
@@ -503,7 +520,22 @@ take_lock() {
         rm -rf "$LOCK_DIR"
     fi
     mkdir "$LOCK_DIR" 2>/dev/null || return 1
-    trap 'rm -rf "$LOCK_DIR"' EXIT
+    trap 'on_exit' EXIT
+}
+
+# Stopt het script onverwacht terwijl de voortgangspagina openstaat, start Rubricmaker
+# dan toch en laat de pagina doorgaan, zodat die niet blijft hangen.
+on_exit() {
+    set +e
+    if [ "$STATUS_ACTIVE" = 1 ]; then
+        say "Onverwacht gestopt tijdens het bijwerken; Rubricmaker toch starten." >&2
+        if server_running || { stop_server; start_server; }; then
+            status_finish "http://127.0.0.1:$(current_port)"
+        else
+            status_finish "" "Rubricmaker start niet."
+        fi
+    fi
+    rm -rf "$LOCK_DIR"
 }
 
 # ---------- commando's ----------
@@ -573,7 +605,7 @@ cmd_start() {
         ensure_uv && ensure_node && ensure_venv || true
         stop_server
         if install_version "$latest" >> "$LOG_DIR/install.log" 2>&1; then
-            create_mac_app
+            create_mac_app || say "Snelkoppeling bijwerken lukte niet." >&2
         else
             rm -rf "$INSTALL_DIR/app.new"
             update_error="Bijwerken is mislukt. Je werkt verder met de vorige versie."
@@ -606,7 +638,12 @@ main() {
     ARCH="$(detect_arch)"
     case "${1:-install}" in
         install|update) cmd_install ;;
-        start) cmd_start ;;
+        start)
+            # Bij starten via het icoon is er geen Terminal: bewaar foutmeldingen in een log.
+            mkdir -p "$LOG_DIR"
+            exec 2>> "$LOG_DIR/start.log"
+            echo "--- $(date '+%Y-%m-%d %H:%M:%S') start" >&2
+            cmd_start ;;
         stop) cmd_stop ;;
         *) say "Gebruik: $0 [install|start|stop]"; exit 1 ;;
     esac
