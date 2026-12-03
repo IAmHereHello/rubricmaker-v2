@@ -10,6 +10,7 @@ import ShareLeaveGuard, { markUnshared } from '../components/ShareUpdatePrompt.j
 import MathText, { MathPreview, MathHint } from '../components/MathText.jsx'
 import GraphTools from '../components/GraphTools.jsx'
 import RegradeDialog from '../components/RegradeDialog.jsx'
+import { testVersions, hasVersions, vq, differingTotals, BASE } from '../utils/versions.js'
 
 const ROUTES_ALL = ['oranje', 'geel', 'blauw']
 const EMPTY_Q = { description: '', answer: '', max_score: 1, routes: ['oranje', 'geel', 'blauw'], domain: DOMAINS[0], pyramid_level: PYRAMID_LEVELS[0].value, learning_goal: '', learning_goal_threshold: '' }
@@ -23,6 +24,8 @@ export default function TestEdit() {
   const [nameEdit, setNameEdit] = useState(false)
   const [testName, setTestName] = useState('')
   const [error, setError] = useState('')
+  const [version, setVersion] = useState(BASE)   // versie being shown/edited
+  const [versionBusy, setVersionBusy] = useState(false)
 
   // Grading config state
   const [gradingMethod, setGradingMethod] = useState(null)   // null | 'points' | 'goals'
@@ -93,7 +96,8 @@ export default function TestEdit() {
     setError('')
   }
 
-  function startEditQ(q) {
+  function startEditQ(q0) {
+    const q = vq(q0, version)
     setQForm({
       description: q.description,
       answer: q.answer,
@@ -104,7 +108,7 @@ export default function TestEdit() {
       learning_goal: q.learning_goal || '',
       learning_goal_threshold: q.learning_goal_threshold ?? '',
     })
-    setEditingQ(q)
+    setEditingQ(q0)
     setError('')
   }
 
@@ -137,7 +141,7 @@ export default function TestEdit() {
       if (editingQ === 'new') {
         await api.createQuestion({ ...payload, test_id: parseInt(id), order: test.questions.length })
       } else {
-        await api.updateQuestion(editingQ.id, payload)
+        await api.updateQuestion(editingQ.id, { ...payload, version })
       }
       const t = await api.getTest(id)
       setTest(t)
@@ -148,7 +152,7 @@ export default function TestEdit() {
   }
 
   async function removeQ(qid) {
-    if (!confirm('Vraag verwijderen?')) return
+    if (!confirm(hasVersions(test) ? 'Vraag verwijderen? Hij verdwijnt uit alle versies.' : 'Vraag verwijderen?')) return
     try {
       await api.deleteQuestion(qid)
       setTest(await api.getTest(id))
@@ -246,6 +250,32 @@ export default function TestEdit() {
     } catch { setError('Volgorde opslaan mislukt.') }
   }
 
+  async function addVersion() {
+    setVersionBusy(true)
+    try {
+      const t = await api.addTestVersion(id, version)
+      setTest(t)
+      setVersion(t.versions[t.versions.length - 1])
+      changed({ ask: true })
+    } catch (e) { setError(api.errorText(e, 'Versie toevoegen mislukt.')) } finally { setVersionBusy(false) }
+  }
+
+  async function removeVersion(v) {
+    setVersionBusy(true)
+    try {
+      const usage = await api.getTestVersionUsage(id, v)
+      const msg = usage.count
+        ? `Versie ${v} verwijderen?\n\n${usage.count} ${usage.count === 1 ? 'leerling heeft' : 'leerlingen hebben'} deze versie gemaakt (${usage.students.join(', ')}). ` +
+          `Hun punten en resultaat voor deze toets worden verwijderd.`
+        : `Versie ${v} verwijderen? Teksten, antwoorden en punten van deze versie gaan verloren.`
+      if (!confirm(msg)) return
+      const res = await api.deleteTestVersion(id, v)
+      setTest(res.test)
+      setVersion(BASE)
+      changed({ ask: true })
+    } catch (e) { setError(api.errorText(e, 'Versie verwijderen mislukt.')) } finally { setVersionBusy(false) }
+  }
+
   if (!test) return <div className="page"><p>Laden...</p></div>
   if (test.grading_method === 'opdracht') return <OpdrachtEdit initialTest={test} />
 
@@ -283,9 +313,17 @@ export default function TestEdit() {
       {/* Question form */}
       {editingQ && (
         <div className="card">
-          <h2 style={{ fontSize: 16, marginBottom: 16 }}>
+          <h2 style={{ fontSize: 16, marginBottom: hasVersions(test) ? 6 : 16 }}>
             {editingQ === 'new' ? 'Nieuwe vraag' : 'Vraag bewerken'}
+            {hasVersions(test) && editingQ !== 'new' && <span className="version-badge" style={{ marginLeft: 10 }}>Versie {version}</span>}
           </h2>
+          {hasVersions(test) && (
+            <p className="text-muted" style={{ fontSize: 12.5, marginBottom: 14 }}>
+              {editingQ === 'new'
+                ? 'Een nieuwe vraag komt in alle versies, met deze tekst en punten. Pas daarna per versie aan.'
+                : `Omschrijving, modelantwoord, punten en leerdoel gelden alleen voor versie ${version}. Niveaulaag, domein en routes gelden voor alle versies.`}
+            </p>
+          )}
 
           <div className="field" style={{ marginBottom: 12 }}>
             <label>Omschrijving</label>
@@ -354,10 +392,10 @@ export default function TestEdit() {
               <MathPreview text={qForm.learning_goal} />
               <datalist id="goal-names-list">
                 {[...new Set(
-                  test.questions
-                    .filter(q => q.learning_goal && (editingQ === 'new' || q.id !== editingQ.id))
+                  testVersions(test).flatMap(v => test.questions.map(q => vq(q, v)))
+                    .filter(q => q.learning_goal)
                     .map(q => q.learning_goal)
-                )].map(name => <option key={name} value={name} />)}
+                )].filter(name => name !== qForm.learning_goal).map(name => <option key={name} value={name} />)}
               </datalist>
             </div>
 
@@ -396,6 +434,11 @@ export default function TestEdit() {
         </div>
       )}
 
+      <VersionBar
+        test={test} version={version} onSelect={setVersion} onAdd={addVersion} onRemove={removeVersion}
+        disabled={!!editingQ || versionBusy}
+      />
+
       {/* Questions list */}
       <div className="card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
@@ -407,7 +450,7 @@ export default function TestEdit() {
           <p className="text-muted">Nog geen vragen. Voeg de eerste vraag toe.</p>
         )}
 
-        {test.questions.map((q, idx) => (
+        {test.questions.map(q0 => vq(q0, version)).map((q, idx) => (
           <div key={q.id} style={{ display: 'flex', gap: 12, alignItems: 'flex-start', padding: '12px 0', borderBottom: idx < test.questions.length - 1 ? '1px solid #eef0f4' : 'none' }}>
             {/* Order buttons */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingTop: 2 }}>
@@ -436,7 +479,7 @@ export default function TestEdit() {
 
             {/* Actions */}
             <div className="gap-8">
-              <button className="btn btn-secondary btn-sm" onClick={() => startEditQ(q)} disabled={!!editingQ}>Bewerken</button>
+              <button className="btn btn-secondary btn-sm" onClick={() => startEditQ(test.questions[idx])} disabled={!!editingQ}>Bewerken</button>
               <button className="btn btn-danger btn-sm" onClick={() => removeQ(q.id)} disabled={!!editingQ}>Verwijder</button>
             </div>
           </div>
@@ -544,6 +587,56 @@ export default function TestEdit() {
             onCancel={() => setRegrade(null)} />
         )}
       </div>
+    </div>
+  )
+}
+
+
+// Tabs for the versies of a toets, "+ Versie" and removing the selected versie.
+function VersionBar({ test, version, onSelect, onAdd, onRemove, disabled }) {
+  const versions = testVersions(test)
+  const differ = differingTotals(test)
+  const many = versions.length > 1
+  return (
+    <div className="card" style={{ padding: '12px 16px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <strong style={{ fontSize: 14, marginRight: 4 }}>Versies</strong>
+        {versions.map(v => (
+          <button
+            key={v}
+            className={`btn btn-sm ${v === version ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => onSelect(v)}
+            disabled={disabled && v !== version}
+            style={{ minWidth: 86 }}
+          >Versie {v}</button>
+        ))}
+        {versions.length < 6 && (
+          <button className="btn btn-secondary btn-sm" onClick={onAdd} disabled={disabled}
+                  title={`Nieuwe versie, gekopieerd van versie ${version}`}>+ Versie</button>
+        )}
+        {many && version !== BASE && (
+          <button className="btn btn-danger btn-sm" style={{ marginLeft: 'auto' }} onClick={() => onRemove(version)} disabled={disabled}>
+            Versie {version} verwijderen
+          </button>
+        )}
+      </div>
+      {!many && (
+        <p className="text-muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>
+          Meerdere versies van deze toets (zelfde opgaven, andere getallen of context)? Voeg een versie toe: hij begint als kopie en heeft een eigen antwoordmodel.
+        </p>
+      )}
+      {many && (
+        <p className="text-muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>
+          Alle versies hebben dezelfde vragen. Je ziet nu versie {version}; tekst, antwoord, punten en leerdoel stel je per versie in.
+        </p>
+      )}
+      {differ.length > 0 && (
+        <div className="alert alert-warning" style={{ margin: '10px 0 0', fontSize: 13 }}>
+          Let op: de versies hebben niet evenveel punten.{' '}
+          {differ.map(d => `${d.route}: ${Object.entries(d.totals).map(([v, n]) => `${v} ${n}`).join(', ')}`).join(' · ')}.
+          {' '}De normering werkt met percentages, dus dit mag, maar controleer of het klopt.
+        </div>
+      )}
     </div>
   )
 }

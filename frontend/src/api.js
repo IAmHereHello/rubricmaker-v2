@@ -32,6 +32,15 @@ export const deleteTest = (id) => http.delete(`/tests/${id}`).then(r => r.data)
 
 // ── Questions ─────────────────────────────────────────────────────────────────
 
+export const addTestVersion = (id, copy_from) =>
+  http.post(`/tests/${id}/versions`, { copy_from }).then(r => r.data)
+
+export const getTestVersionUsage = (id, version) =>
+  http.get(`/tests/${id}/versions/${version}/usage`).then(r => r.data)
+
+export const deleteTestVersion = (id, version) =>
+  http.delete(`/tests/${id}/versions/${version}`).then(r => r.data)
+
 export const createQuestion = (data) => http.post('/questions', data).then(r => r.data)
 
 export const updateQuestion = (id, data) => http.put(`/questions/${id}`, data).then(r => r.data)
@@ -60,6 +69,9 @@ export const setSessionMode = (id, grading_mode) =>
 // Take a student without points out of the stack: they become an inhaler.
 export const makeInhaler = (session_id, student_id) =>
   http.post(`/sessions/${session_id}/student/${student_id}/inhaler`).then(r => r.data)
+export const switchStudentVersion = (session_id, student_id, version) =>
+  http.put(`/sessions/${session_id}/student/${student_id}/version`, { version }).then(r => r.data)
+
 export const switchStudentRoute = (session_id, student_id, route) =>
   http.put(`/sessions/${session_id}/student/${student_id}/route`, { route }).then(r => r.data)
 
