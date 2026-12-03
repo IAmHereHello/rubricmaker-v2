@@ -14,6 +14,7 @@ from ..models import (
 )
 from ..schemas import SchoolYearAdvanceRequest
 from .. import class_levels
+from .. import versions as V
 from ..models import ClassLevel
 
 router = APIRouter(prefix="/school-year", tags=["school-year"])
@@ -36,6 +37,7 @@ def _compute_snapshot_data(student_id: int, db: DBSession) -> dict:
     )
 
     heatmap: dict = {}
+    vl = V.VersionLookup(db)
     domain_totals: dict = {}
     level_totals: dict = {}
 
@@ -48,15 +50,15 @@ def _compute_snapshot_data(student_id: int, db: DBSession) -> dict:
             {"domain": domain, "pyramid_level": level, "scored": 0, "max": 0},
         )
         cell["scored"] += score.points
-        cell["max"] += question.max_score
+        cell["max"] += vl.max(score, question)
 
         dt = domain_totals.setdefault(domain, {"scored": 0, "max": 0})
         dt["scored"] += score.points
-        dt["max"] += question.max_score
+        dt["max"] += vl.max(score, question)
 
         lt = level_totals.setdefault(level, {"scored": 0, "max": 0})
         lt["scored"] += score.points
-        lt["max"] += question.max_score
+        lt["max"] += vl.max(score, question)
 
     domain_pyramid = [
         {**c, "percentage": round(c["scored"] / c["max"] * 100) if c["max"] else 0}
@@ -140,8 +142,9 @@ def export_csv(db: DBSession = Depends(get_db)):
     writer = csv.writer(output)
     writer.writerow([
         "sessie_datum", "klas", "toets", "leerling", "route",
-        "vraag_nr", "domein", "niveaulaag", "max_score", "score", "opmerking",
+        "vraag_nr", "domein", "niveaulaag", "max_score", "score", "opmerking", "versie",
     ])
+    vl = V.VersionLookup(db)
     for score, question, session, student, test in rows:
         writer.writerow([
             session.created_at.strftime("%Y-%m-%d"),
@@ -152,9 +155,10 @@ def export_csv(db: DBSession = Depends(get_db)):
             question.order + 1,
             question.domain or "",
             question.pyramid_level,
-            question.max_score,
+            vl.max(score, question),
             score.points if score.points is not None else "",
             score.comment or "",
+            vl.of(score.session_id, score.student_id),
         ])
 
     output.seek(0)
@@ -206,6 +210,7 @@ def advance_school_year(body: SchoolYearAdvanceRequest, db: DBSession = Depends(
     db.query(Score).delete(synchronize_session=False)
     db.query(StudentGrade).delete(synchronize_session=False)
     db.query(SessionStudentRoute).delete(synchronize_session=False)
+    db.query(V.SessionStudentVersion).delete(synchronize_session=False)
     for model in (OpdrachtGroupScore, OpdrachtGroup, OpdrachtEntry, OpdrachtScore, OpdrachtSessionState):
         db.query(model).delete(synchronize_session=False)
     db.query(SessionModel).delete(synchronize_session=False)

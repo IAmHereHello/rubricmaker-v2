@@ -2,6 +2,8 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import * as api from '../api.js'
 import RoutePicker from '../components/RoutePicker.jsx'
+import VersionPicker from '../components/VersionPicker.jsx'
+import { vq, hasVersions, BASE } from '../utils/versions.js'
 import { pyramidLabel } from '../constants.js'
 import MathText from '../components/MathText.jsx'
 import {
@@ -50,6 +52,9 @@ export default function Grade() {
   const [fixReturn, setFixReturn] = useState(null)
   // Route switch in the grading screen
   const [routeBusy, setRouteBusy] = useState(false)
+  // Toetsversie: the one picked for the next student typed in (last choice stays selected)
+  const [pickVersion, setPickVersion] = useState(BASE)
+  const versionsRef = useRef({})
   const [routeNotice, setRouteNotice] = useState('')
   // Routes this session keeps from before a route change ({ studentId: route })
   const routeOverridesRef = useRef({})
@@ -92,6 +97,7 @@ export default function Grade() {
         for (const s of sc) scoreMap[`${s.question_id}-${s.student_id}`] = s
 
         routeOverridesRef.current = sess.student_routes || {}
+        versionsRef.current = sess.student_versions || {}
         const sortedStuds = withSessionRoutes(studs, sess).sort((a, b) => a.name.localeCompare(b.name, 'nl'))
 
         setSession(sess)
@@ -200,20 +206,23 @@ export default function Grade() {
   const vQIndices = useMemo(() => getApplicableQuestionIndices(test, vStudent), [test, vStudent])
 
   const fixItem = fixQueue ? fixQueue[fixPos] : null
-  const currentQuestion = fixItem
+  // The opgave as in versie A; routes, domein and niveaulaag are the same in every versie
+  const baseQuestion = fixItem
     ? test?.questions[fixItem.qIdx]
     : isVertical ? test?.questions[vQIndices[vPos]] : test?.questions[qIdx]
   // Index of the open question within the whole test (qIdx in horizontal mode)
   const curQIdx = fixItem ? fixItem.qIdx : isVertical ? (vQIndices[vPos] ?? 0) : qIdx
 
   const applicableStudents = useMemo(() => {
-    if (!currentQuestion) return []
-    return orderedStudents.filter(s => (currentQuestion.routes || []).includes(s.route))
-  }, [orderedStudents, currentQuestion])
+    if (!baseQuestion) return []
+    return orderedStudents.filter(s => (baseQuestion.routes || []).includes(s.route))
+  }, [orderedStudents, baseQuestion])
 
   const currentStudent = fixItem
     ? students.find(s => s.id === fixItem.studentId)
     : isVertical ? vStudent : applicableStudents[sIdx]
+  // The opgave as in the current student's versie (text, modelantwoord, max. punten)
+  const currentQuestion = vq(baseQuestion, currentStudent?.version)
 
   const scoreKey = (qid, sid) => `${qid}-${sid}`
 
@@ -302,7 +311,7 @@ export default function Grade() {
     )
     setCommentVal(existing?.comment || '')
     setShowComment(false)
-  }, [qIdx, sIdx, currentQuestion?.id, currentStudent?.id])
+  }, [qIdx, sIdx, currentQuestion?.id, currentStudent?.id, currentStudent?.version])
 
   // Focus the comment input when it's opened
   useEffect(() => {
@@ -355,7 +364,7 @@ export default function Grade() {
     try {
       const fresh = withSessionRoutes(
         await api.getStudents(session.class_name),
-        { student_routes: routeOverridesRef.current },
+        { student_routes: routeOverridesRef.current, student_versions: versionsRef.current },
       ).sort((a, b) => a.name.localeCompare(b.name, 'nl'))
       setStudents(fresh)
       return fresh
@@ -502,7 +511,9 @@ export default function Grade() {
     setVBusy(true)
     try {
       const fresh = await refreshStudents()
-      const student = fresh.find(s => s.id === vSelectedStudent.id) ?? vSelectedStudent
+      let student = fresh.find(s => s.id === vSelectedStudent.id) ?? vSelectedStudent
+      if (!(await applyPickedVersion(student))) return
+      if (hasVersions(test)) student = { ...student, version: pickVersion === BASE ? undefined : pickVersion }
       const newOrder = [...(session.student_order || []), student.id]
       const updated = await api.setSessionOrder(id, { student_order: newOrder })
       setSession(updated)
@@ -530,9 +541,10 @@ export default function Grade() {
   async function handleQ1Submit() {
     if (q1Saving || !q1SelectedStudent || !test?.questions[0]) return
     const points = parseInt(q1ScoreVal, 10)
-    if (isNaN(points) || points < 0 || points > test.questions[0].max_score) return
+    if (isNaN(points) || points < 0 || points > vq(test.questions[0], pickVersion).max_score) return
 
     setQ1Saving(true)
+    if (!(await applyPickedVersion(q1SelectedStudent))) { setQ1Saving(false); return }
 
     const saved = await api.upsertScore({
       session_id: parseInt(id),
@@ -562,6 +574,7 @@ export default function Grade() {
     if (q1Saving || !q1SelectedStudent || !test?.questions[0]) return
 
     setQ1Saving(true)
+    if (!(await applyPickedVersion(q1SelectedStudent))) { setQ1Saving(false); return }
 
     const saved = await api.upsertScore({
       session_id: parseInt(id),
@@ -666,7 +679,8 @@ export default function Grade() {
     if (!test?.questions[0]) return
     const q1 = test.questions[0]
     const pts = parseInt(q1EditScoreVal, 10)
-    if (!isNaN(pts) && pts >= 0 && pts <= q1.max_score) {
+    const stud = students.find(s => s.id === item.id)
+    if (!isNaN(pts) && pts >= 0 && pts <= vq(q1, stud?.version).max_score) {
       const saved = await api.upsertScore({
         session_id: parseInt(id),
         student_id: item.id,
@@ -776,6 +790,73 @@ export default function Grade() {
     }
     setQIdx(nextQIdx)
     setSIdx(0)
+  }
+
+  // ── Versie switch ────────────────────────────────────────────────────────────
+  // Store a student's toetsversie. Points stay per opgave (capped at the new max.); a
+  // stored result is calculated again. Returns false when it failed.
+  async function setStudentVersion(student, version, { notice = true } = {}) {
+    const res = await api.switchStudentVersion(id, student.id, version)
+    versionsRef.current = res.student_versions || {}
+    setSession(s => ({ ...s, student_versions: res.student_versions || {} }))
+    const nextVersion = version === BASE ? undefined : version
+    setStudents(studs => studs.map(s => (s.id === student.id ? { ...s, version: nextVersion } : s)))
+    if (res.capped?.length) {
+      const sc = await api.getSessionScores(id)
+      const map = {}
+      for (const x of sc) map[`${x.question_id}-${x.student_id}`] = x
+      scoresRef.current = map
+      setScores(map)
+    }
+    if (notice) {
+      const parts = []
+      if (res.capped?.length) {
+        const nr = qid => test.questions.findIndex(q => q.id === qid) + 1
+        parts.push(`Afgekapt op de max. punten van versie ${version}: ${res.capped.map(c => `vraag ${nr(c.question_id)} (${c.old} → ${c.new})`).join(', ')}.`)
+      }
+      const g = res.grade_change
+      if (g) {
+        parts.push(g.old !== g.new
+          ? `De beoordeling is opnieuw berekend: ${gradeLabel(g.old)} → ${gradeLabel(g.new)}.`
+          : g.is_manual && g.auto && g.auto !== g.old
+          ? `De handmatige beoordeling (${gradeLabel(g.old)}) is bewaard; met versie ${version} zou het ${gradeLabel(g.auto)} zijn.`
+          : `De beoordeling is opnieuw berekend en blijft ${gradeLabel(g.new)}.`)
+      }
+      if (parts.length) {
+        if (g) parts.push(`${student.name} staat op "te controleren".`)
+        setRouteNotice(`${student.name} heeft nu versie ${version}. ${parts.join(' ')}`)
+      }
+    }
+    return res
+  }
+
+  // Q1 / per leerling: give the student the versie picked before entering them.
+  async function applyPickedVersion(student) {
+    if (!hasVersions(test)) return true
+    if ((student.version || BASE) === pickVersion) return true
+    try {
+      await setStudentVersion(student, pickVersion, { notice: false })
+      return true
+    } catch {
+      setError('Versie opslaan mislukt.')
+      return false
+    }
+  }
+
+  async function handleVersionSwitch(student, version) {
+    if (routeBusy || (student.version || BASE) === version) return
+    setRouteBusy(true)
+    setError('')
+    try {
+      const inStack = !q1Mode && (session.student_order || []).includes(student.id)
+      if (inStack) await persistScore()
+      await setStudentVersion(student, version)
+      setPickVersion(version)
+    } catch {
+      setError('Versie wijzigen mislukt.')
+    } finally {
+      setRouteBusy(false)
+    }
   }
 
   // ── Route switch ─────────────────────────────────────────────────────────────
@@ -936,7 +1017,7 @@ export default function Grade() {
       return {
         nr: i + 1,
         domain: q.domain,
-        max_score: q.max_score,
+        max_score: vq(q, currentStudent.version).max_score,
         points: sc?.excluded
           ? 'n.v.t.'
           : sc?.points !== null && sc?.points !== undefined
@@ -945,7 +1026,7 @@ export default function Grade() {
         comment: sc?.comment || '',
       }
     })
-  }, [currentStudent?.id, curQIdx, scores, test])
+  }, [currentStudent?.id, currentStudent?.version, curQIdx, scores, test])
 
   // ── Render ───────────────────────────────────────────────────────────────────
   // Vertical: "last" means the student's last applicable question
@@ -1003,10 +1084,15 @@ export default function Grade() {
         <div className="grade-wrap">
           <div className="grade-main">
             <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 13, fontWeight: 600, color: '#555', marginBottom: 6 }}>
-                Naam leerling
-                <span className="text-muted" style={{ fontWeight: 400, marginLeft: 8 }}>
-                  ({enteredCount} van {students.length} ingevoerd)
+              <div style={{ fontSize: 13, fontWeight: 600, color: '#555', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span>
+                  Naam leerling
+                  <span className="text-muted" style={{ fontWeight: 400, marginLeft: 8 }}>
+                    ({enteredCount} van {students.length} ingevoerd)
+                  </span>
+                </span>
+                <span style={{ marginLeft: 'auto' }}>
+                  <VersionPicker test={test} value={pickVersion} onChange={setPickVersion} disabled={vBusy} />
                 </span>
               </div>
               <input
@@ -1102,7 +1188,7 @@ export default function Grade() {
 
   // ── Q1 type-select render ────────────────────────────────────────────────────
   if (q1Mode) {
-    const q1 = test.questions[0]
+    const q1 = vq(test.questions[0], pickVersion)
     const enteredCount = session?.student_order?.length || 0
     const q1ApplicableStudents = students.filter(s => (q1.routes || []).includes(s.route))
     const q1TotalApplicable = q1ApplicableStudents.length
@@ -1139,6 +1225,7 @@ export default function Grade() {
             <div className="grade-question-box">
               <div className="grade-question-label">
                 Vraag 1 · {q1.domain} · {pyramidLabel(q1.pyramid_level)} · max {q1.max_score} pt
+                {hasVersions(test) && <span className="version-badge" style={{ marginLeft: 8 }}>Versie {pickVersion}</span>}
               </div>
               <div className="grade-question-desc"><MathText text={q1.description} /></div>
               {q1.answer && (
@@ -1151,10 +1238,16 @@ export default function Grade() {
 
             {/* Name input */}
             <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 13, fontWeight: 600, color: '#555', marginBottom: 6 }}>
-                Naam leerling
-                <span className="text-muted" style={{ fontWeight: 400, marginLeft: 8 }}>
-                  ({q1EnteredApplicable} van {q1TotalApplicable} ingevoerd)
+              <div style={{ fontSize: 13, fontWeight: 600, color: '#555', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span>
+                  Naam leerling
+                  <span className="text-muted" style={{ fontWeight: 400, marginLeft: 8 }}>
+                    ({q1EnteredApplicable} van {q1TotalApplicable} ingevoerd)
+                  </span>
+                </span>
+                <span style={{ marginLeft: 'auto' }}>
+                  <VersionPicker test={test} value={pickVersion} onChange={setPickVersion} disabled={q1Saving}
+                                 title="Versie van de volgende leerling die je intypt" />
                 </span>
               </div>
               <input
@@ -1241,12 +1334,13 @@ export default function Grade() {
                       padding: '4px 10px', background: '#f0f3f8', borderRadius: 6, fontSize: 13,
                     }}>
                       <span>{item.name}</span>
+                      {hasVersions(test) && <span className="version-badge" style={{ fontSize: 10, padding: '2px 5px' }}>{students.find(s => s.id === item.id)?.version || 'A'}</span>}
                       {q1EditingItemId === item.id ? (
                         <>
                           <input
                             type="number"
                             min={0}
-                            max={test.questions[0]?.max_score}
+                            max={vq(test.questions[0], students.find(s => s.id === item.id)?.version)?.max_score}
                             value={q1EditScoreVal}
                             onChange={e => setQ1EditScoreVal(e.target.value)}
                             style={{ width: 50, fontSize: 12, padding: '1px 4px' }}
@@ -1378,6 +1472,8 @@ export default function Grade() {
               onSwitch={r => handleRouteSwitch(currentStudent, r)}
               busy={routeBusy || saving}
             />
+            <VersionPicker test={test} value={currentStudent.version} onChange={v => handleVersionSwitch(currentStudent, v)}
+                           disabled={routeBusy || saving} />
             {!fixQueue && !hasPoints(currentStudent) && inputVal === '' && (
               <InhalerButton name={currentStudent.name} onConfirm={() => handleMakeInhaler(currentStudent)} />
             )}
@@ -1393,6 +1489,7 @@ export default function Grade() {
           <div className="grade-question-box">
             <div className="grade-question-label">
               Vraag {curQIdx + 1} · {currentQuestion.domain} · {pyramidLabel(currentQuestion.pyramid_level)} · max {currentQuestion.max_score} pt
+              {hasVersions(test) && <span className="version-badge" style={{ marginLeft: 8 }}>Versie {currentStudent.version || 'A'}</span>}
             </div>
             <div className="grade-question-desc"><MathText text={currentQuestion.description} /></div>
             {currentQuestion.answer && (

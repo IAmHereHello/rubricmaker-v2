@@ -157,6 +157,9 @@ export default function TestList() {
             {t.grading_method === 'opdracht' && (
               <span className="test-tag" style={{ background: '#ede9fe', color: '#5b21b6' }}>Grote opdracht</span>
             )}
+            {(t.versions || []).length > 1 && (
+              <span className="test-tag" title={`Versies ${t.versions.join(', ')}`} style={{ background: '#f5f3ff', color: '#6d28d9' }}>{t.versions.length} versies</span>
+            )}
             {t.share_id && !edited && (
               <span className="test-tag" title="Deze rubric is gedeeld met collega's (of van een collega)" style={{ background: '#e0f2fe', color: '#075985' }}
                 onClick={e => e.stopPropagation()}>Gedeeld</span>

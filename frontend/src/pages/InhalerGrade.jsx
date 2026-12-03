@@ -5,6 +5,8 @@ import RouteBadge from '../components/RouteBadge.jsx'
 import CijferInput from '../components/CijferInput.jsx'
 import StarInput from '../components/StarInput.jsx'
 import { pyramidLabel } from '../constants.js'
+import { vq, questionsFor, BASE } from '../utils/versions.js'
+import VersionPicker from '../components/VersionPicker.jsx'
 import { isApplicableForQuestion, displayCijfer, formatCijfer, calcCijfer, shiftCijfer, formatCijferFormula, gradeLabel, computeGrade, withSessionRoutes } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
 
@@ -133,7 +135,35 @@ export default function InhalerGrade() {
   }, [editKey])
 
   // ── Derived ───────────────────────────────────────────────────────────────────
-  const currentQuestion = test?.questions[qIdx]
+  const currentQuestion = vq(test?.questions[qIdx], student?.version)
+  const [versionBusy, setVersionBusy] = useState(false)
+  const [versionNotice, setVersionNotice] = useState('')
+
+  // Inhalers often make another versie: switching keeps points per opgave (capped at the new max.)
+  async function switchVersion(v) {
+    if (versionBusy || (student.version || BASE) === v) return
+    setVersionBusy(true)
+    setError('')
+    try {
+      if (phase !== 'review') await persistCurrentScore()
+      const res = await api.switchStudentVersion(id, student.id, v)
+      setStudent(st => ({ ...st, version: v === BASE ? undefined : v }))
+      if (res.capped?.length) {
+        const sc = await api.getSessionScores(id)
+        const sm = {}
+        for (const x of sc) sm[`${x.question_id}-${x.student_id}`] = x
+        setScoreMap(sm)
+        const here = res.capped.find(c => c.question_id === currentQuestion?.id)
+        if (here) setInputVal(String(here.new))
+        const nr = qid => test.questions.findIndex(q => q.id === qid) + 1
+        setVersionNotice(`Afgekapt op de max. punten van versie ${v}: ${res.capped.map(c => `vraag ${nr(c.question_id)} (${c.old} → ${c.new})`).join(', ')}.`)
+      } else setVersionNotice('')
+    } catch {
+      setError('Versie wijzigen mislukt.')
+    } finally {
+      setVersionBusy(false)
+    }
+  }
 
   const prevApplicableIdx = useMemo(() => {
     if (!test || !student) return -1
@@ -225,7 +255,7 @@ export default function InhalerGrade() {
   const computedGrade = useMemo(() => {
     if (!student || !test || phase !== 'review') return null
     return computeGrade(student, test.questions, scoreMap, test.grading_method, test.grade_config, stars)
-  }, [student?.id, scoreMap, test, phase, stars])
+  }, [student?.id, student?.version, scoreMap, test, phase, stars])
 
   const displayGrade = isManual ? manualGrade : computedGrade
 
@@ -292,11 +322,11 @@ export default function InhalerGrade() {
   // Score rows for review table
   const scoreRows = useMemo(() => {
     if (!student || !test) return []
-    return test.questions.map((q, i) => {
+    return questionsFor(test.questions, student.version).map((q, i) => {
       const sc = scoreMap[`${q.id}-${student.id}`]
       return { q, nr: i + 1, excluded: sc?.excluded ?? false, points: sc?.excluded ? null : (sc?.points ?? null) }
     })
-  }, [student?.id, scoreMap, test])
+  }, [student?.id, student?.version, scoreMap, test])
 
   const totals = useMemo(() => {
     let scored = 0, max = 0
@@ -334,6 +364,7 @@ export default function InhalerGrade() {
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 20 }}>
           <h1 style={{ margin: 0 }}>{student.name}</h1>
           <RouteBadge route={student.route} />
+          <VersionPicker test={test} value={student.version} onChange={switchVersion} disabled={versionBusy} />
         </div>
 
         <div className="grade-main" style={{ maxWidth: 640 }}>
@@ -490,11 +521,13 @@ export default function InhalerGrade() {
           <div className="grade-student-name">{student.name}</div>
           <div style={{ marginBottom: 16, display: 'flex', gap: 8, alignItems: 'center' }}>
             <RouteBadge route={student.route} />
+          <VersionPicker test={test} value={student.version} onChange={switchVersion} disabled={versionBusy} />
             <span className="grade-progress">
               Vraag {qIdx + 1} van {test.questions.length}
             </span>
           </div>
 
+          {versionNotice && <div className="alert alert-warning" style={{ fontSize: 13 }}>{versionNotice}</div>}
           <div className="grade-question-box">
             <div className="grade-question-label">
               Vraag {qIdx + 1} · {currentQuestion.domain} · {pyramidLabel(currentQuestion.pyramid_level)} · max {currentQuestion.max_score} pt

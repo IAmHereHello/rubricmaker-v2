@@ -30,6 +30,9 @@ def _migrate_db():
             "ALTER TABLE sessions ADD COLUMN share_key TEXT",
             # Toetsen per leerjaar
             "ALTER TABLE tests ADD COLUMN levels TEXT",
+            # Toetsversies
+            "ALTER TABLE tests ADD COLUMN versions TEXT",
+            "ALTER TABLE questions ADD COLUMN versions TEXT",
         ]:
             try:
                 conn.execute(text(stmt))

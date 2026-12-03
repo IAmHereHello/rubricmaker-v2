@@ -7,6 +7,7 @@ import { routesInUse, toetsQuestions } from './BlankRubric.jsx'
 import { exportRubricsPDF } from '../utils/exportRubric.js'
 import { ROUTES } from '../utils/opdracht.js'
 import { safeFileName } from '../utils/shareFiles.js'
+import { testVersions, hasVersions, vq } from '../utils/versions.js'
 
 const ALL = '__all__'
 
@@ -24,16 +25,17 @@ const td = { padding: '9px 10px', verticalAlign: 'top' }
 
 // Answer model for the teacher: every opgave with its answer and points.
 // route null = all opgaven, with the routes they belong to.
-export function AnswerModel({ test, route, showGoals }) {
-  const questions = toetsQuestions(test, route)
+export function AnswerModel({ test, route, showGoals, version }) {
+  const questions = toetsQuestions(test, route, version)
   const total = questions.reduce((n, q) => n + (q.max_score || 0), 0)
   return (
-    <div data-pdf-section data-pdf-continuation={`Antwoordenmodel · ${test.name}${route ? ` · ${route}` : ''}`} style={PAGE_STYLE}>
+    <div data-pdf-section data-pdf-continuation={`Antwoordenmodel · ${test.name}${version ? ` · versie ${version}` : ''}${route ? ` · ${route}` : ''}`} style={PAGE_STYLE}>
       <div style={{ borderBottom: '2px solid #e5e7eb', paddingBottom: 10, marginBottom: 16, display: 'flex', alignItems: 'flex-end', gap: 12 }}>
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 10, color: '#9ca3af', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 3 }}>Antwoordenmodel</div>
           <div style={{ fontSize: 19, fontWeight: 700 }}>{test.name}</div>
         </div>
+        {version && <span className="version-badge" style={{ fontSize: 13 }}>Versie {version}</span>}
         {route ? <RouteBadge route={route} /> : <span style={{ fontSize: 12, color: '#6b7280' }}>Alle routes</span>}
       </div>
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, marginBottom: 12 }}>
@@ -80,9 +82,12 @@ export default function AnswerModelDialog({ testId, onClose }) {
   const [routes, setRoutes] = useState([])
   const [which, setWhich] = useState(ALL)     // ALL or a route
   const [showGoals, setShowGoals] = useState(false)
+  const [version, setVersion] = useState('A')   // a versie or ALL (every versie after each other)
   const [error, setError] = useState('')
   const [rendering, setRendering] = useState(false)
   const ref = useRef(null)
+  const many = !!test && hasVersions(test)
+  const shownVersions = many ? (version === ALL ? testVersions(test) : [version]) : [null]
 
   useEffect(() => {
     api.getTest(testId)
@@ -94,8 +99,8 @@ export default function AnswerModelDialog({ testId, onClose }) {
     if (!rendering) return
     const timer = setTimeout(async () => {
       try {
-        const suffix = which === ALL ? '' : ` - ${which}`
-        await exportRubricsPDF([ref.current], `${safeFileName(`Antwoordenmodel - ${test.name}${suffix}`)}.pdf`)
+        const suffix = (many ? (version === ALL ? ' - alle versies' : ` - versie ${version}`) : '') + (which === ALL ? '' : ` - ${which}`)
+        await exportRubricsPDF([...ref.current.children], `${safeFileName(`Antwoordenmodel - ${test.name}${suffix}`)}.pdf`)
         onClose()
       } catch {
         setError('PDF maken mislukt.')
@@ -105,7 +110,7 @@ export default function AnswerModelDialog({ testId, onClose }) {
     return () => clearTimeout(timer)
   }, [rendering])
 
-  const missing = test ? (test.questions || []).filter(q => !q.answer).length : 0
+  const missing = test ? shownVersions.reduce((n, v) => n + (test.questions || []).filter(q => !vq(q, v).answer).length, 0) : 0
 
   return (
     <div className="modal-backdrop">
@@ -119,6 +124,15 @@ export default function AnswerModelDialog({ testId, onClose }) {
           <div className="text-muted" style={{ marginBottom: 12 }}>Deze toets heeft nog geen opgaven.</div>
         ) : (
           <>
+            {many && (
+              <div className="field" style={{ marginBottom: 12 }}>
+                <label>Versie</label>
+                <select value={version} onChange={e => setVersion(e.target.value)} disabled={rendering}>
+                  {testVersions(test).map(v => <option key={v} value={v}>Versie {v}</option>)}
+                  <option value={ALL}>Alle versies (na elkaar)</option>
+                </select>
+              </div>
+            )}
             {routes.length > 1 && (
               <div className="field" style={{ marginBottom: 12 }}>
                 <label>Routes</label>
@@ -149,7 +163,11 @@ export default function AnswerModelDialog({ testId, onClose }) {
       </div>
       {rendering && test && (
         <div style={{ position: 'fixed', left: '-9999px', top: 0, zIndex: -1 }}>
-          <div ref={ref}><AnswerModel test={test} route={which === ALL ? null : which} showGoals={showGoals} /></div>
+          <div ref={ref}>
+            {shownVersions.map(v => (
+              <AnswerModel key={v || 'A'} test={test} route={which === ALL ? null : which} showGoals={showGoals} version={v} />
+            ))}
+          </div>
         </div>
       )}
     </div>

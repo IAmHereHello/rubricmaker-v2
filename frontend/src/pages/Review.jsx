@@ -5,6 +5,7 @@ import RouteBadge from '../components/RouteBadge.jsx'
 import CijferInput from '../components/CijferInput.jsx'
 import StarInput from '../components/StarInput.jsx'
 import { pyramidLabel } from '../constants.js'
+import { questionsFor, hasVersions } from '../utils/versions.js'
 import { displayCijfer, formatCijfer, calcCijfer, shiftCijfer, formatCijferFormula, gradeLabel, computeGrade, withSessionRoutes } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
 
@@ -118,7 +119,7 @@ export default function Review() {
   // ── Score table rows ──────────────────────────────────────────────────────
   const scoreRows = useMemo(() => {
     if (!student || !test) return []
-    return test.questions.map((q, i) => {
+    return questionsFor(test.questions, student.version).map((q, i) => {
       const sc = scoreMap[`${q.id}-${student.id}`]
       return {
         q, nr: i + 1,
@@ -127,7 +128,7 @@ export default function Review() {
         comment: sc?.excluded ? '' : (sc?.comment ?? ''),
       }
     })
-  }, [student?.id, scoreMap, test])
+  }, [student?.id, student?.version, scoreMap, test])
 
   const totals = useMemo(() => {
     if (!student || !test) return { scored: 0, max: 0 }
@@ -158,7 +159,7 @@ export default function Review() {
   // ── Learning goal summary (for goals-based grading) ───────────────────────
   const goalSummary = useMemo(() => {
     if (!student || !test || test.grading_method !== 'goals') return null
-    const applicable = test.questions.filter(q => (q.routes || []).includes(student.route))
+    const applicable = questionsFor(test.questions, student.version).filter(q => (q.routes || []).includes(student.route))
     const groups = {}
     for (const q of applicable) {
       if (!q.learning_goal || q.learning_goal_threshold == null) continue
@@ -335,6 +336,7 @@ export default function Review() {
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 20 }}>
         <h1 style={{ margin: 0 }}>{student.name}</h1>
         <RouteBadge route={student.route} />
+        {hasVersions(test) && <span className="version-badge">Versie {student.version || 'A'}</span>}
         <span className="text-muted" style={{ fontSize: 13 }}>
           Leerling {sIdx + 1} van {students.length}
         </span>

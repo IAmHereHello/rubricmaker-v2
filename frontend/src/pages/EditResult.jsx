@@ -2,6 +2,8 @@ import { useState, useEffect, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import * as api from '../api.js'
 import RouteBadge from '../components/RouteBadge.jsx'
+import VersionPicker from '../components/VersionPicker.jsx'
+import { vq, BASE } from '../utils/versions.js'
 import CijferInput from '../components/CijferInput.jsx'
 import StarInput from '../components/StarInput.jsx'
 import { pyramidLabel } from '../constants.js'
@@ -50,6 +52,7 @@ export default function EditResult() {
   const [ackFor, setAckFor]   = useState(null)    // computed grade the teacher chose to ignore
   const [saving, setSaving]   = useState(false)
   const [error, setError]     = useState('')
+  const [origVersion, setOrigVersion] = useState(BASE)   // versie as stored; student.version is the draft
 
   useEffect(() => {
     async function load() {
@@ -78,6 +81,7 @@ export default function EditResult() {
         setSession(sess)
         setTest(t)
         setStudent(stud)
+        setOrigVersion(stud.version || BASE)
         setSaved(byQ)
         setDraft(d)
         setStored(g)
@@ -94,7 +98,8 @@ export default function EditResult() {
   // Questions follow the student's current route (it may have changed since grading)
   const rows = useMemo(() => {
     if (!test || !student) return []
-    return test.questions.map((q, i) => {
+    return test.questions.map((q0, i) => {
+      const q = vq(q0, student.version)
       const applicable = isApplicableForQuestion(student, q)
       const d = draft[q.id] || { points: '', comment: '' }
       return { q, nr: i + 1, applicable, ...d, value: applicable ? parsePoints(d.points, q.max_score) : null }
@@ -176,6 +181,9 @@ export default function EditResult() {
     setSaving(true)
     setError('')
     try {
+      if ((student.version || BASE) !== origVersion) {
+        await api.switchStudentVersion(Number(id), sid, student.version || BASE)
+      }
       for (const r of rows) {
         const prev = saved[r.q.id]
         const comment = r.comment.trim() || null
@@ -224,7 +232,14 @@ export default function EditResult() {
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 20 }}>
         <h1 style={{ margin: 0 }}>{student.name}</h1>
         <RouteBadge route={student.route} />
+        <VersionPicker test={test} value={student.version}
+                       onChange={v => setStudent(st => ({ ...st, version: v === BASE ? undefined : v }))} />
       </div>
+      {(student.version || BASE) !== origVersion && (
+        <div className="alert alert-warning" style={{ fontSize: 13 }}>
+          Versie gewijzigd van {origVersion} naar {student.version || BASE}. De punten blijven per vraag staan; controleer ze tegen het antwoordmodel van versie {student.version || BASE}. Wordt pas bewaard bij Opslaan.
+        </div>
+      )}
 
       <div className="card" style={{ padding: 0 }}>
         <table style={{ width: '100%', fontSize: 13 }}>

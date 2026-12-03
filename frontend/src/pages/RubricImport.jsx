@@ -14,6 +14,7 @@ const KIND_STYLE = {
   name: { label: 'Naam', bg: '#eef2f7', color: '#1e3a5f' },
   normering: { label: 'Normering', bg: '#eef2f7', color: '#1e3a5f' },
   structure: { label: 'Secties', bg: '#eef2f7', color: '#1e3a5f' },
+  versions: { label: 'Versies', bg: '#ede9fe', color: '#5b21b6' },
 }
 
 function fmtValue(v) {
@@ -47,6 +48,19 @@ function ItemDetails({ item }) {
       <div>
         <div>Nu: {normeringText(item.old)}</div>
         <div>Wordt: {normeringText(item.new)}</div>
+      </div>
+    )
+  }
+  if (item.kind === 'versions') {
+    return (
+      <div>
+        <div>Nu: {item.old.map(v => `versie ${v}`).join(', ')}</div>
+        <div>Wordt: {item.new.map(v => `versie ${v}`).join(', ')}</div>
+        {item.student_count > 0 && (
+          <div className="text-muted" style={{ fontSize: 12 }}>
+            {item.student_count} {item.student_count === 1 ? 'leerling maakte een versie' : 'leerlingen maakten een versie'} die verdwijnt: zij gaan naar versie A en komen op "te controleren".
+          </div>
+        )}
       </div>
     )
   }
@@ -194,7 +208,7 @@ export default function RubricImport() {
           <p style={{ marginBottom: 6 }}>
             {info.summary.grading_method === 'opdracht'
               ? `Grote opdracht met ${info.summary.criterion_count || 0} onderdelen.`
-              : `Toets met ${info.summary.question_count} vragen.`}
+              : `Toets met ${info.summary.question_count} vragen${(info.summary.versions || []).length > 1 ? ` in ${info.summary.versions.length} versies (${info.summary.versions.join(', ')})` : ''}.`}
             {' '}Normering: {METHOD_LABELS[info.summary.grading_method] || 'nog niet ingesteld'}.
           </p>
           <p className="text-muted" style={{ marginBottom: 14 }}>

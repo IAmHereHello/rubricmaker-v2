@@ -101,7 +101,7 @@ function labelImage(text) {
   return c.toDataURL('image/jpeg', JPEG_QUALITY)
 }
 
-// items: [{ element, student_id, route }]. saveSheets(sheets) stores the layouts
+// items: [{ element, student_id, route, version }] (version: toetsversie, kept in the layout). saveSheets(sheets) stores the layouts
 // and returns their ids in the same order. Every leerling starts on a new sheet
 // of paper when printed double-sided (padding pages carry no QR code).
 export async function exportSheetsPDF({ items, filename, saveSheets, onProgress }) {
@@ -111,7 +111,7 @@ export async function exportSheetsPDF({ items, filename, saveSheets, onProgress 
     route: items[i].route ?? null,
     page: k + 1,
     pages: p.pages.length,
-    layout,
+    layout: items[i].version ? { ...layout, version: items[i].version } : layout,
   })))
   const ids = await saveSheets(sheets)
 

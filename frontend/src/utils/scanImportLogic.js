@@ -2,6 +2,7 @@
 // warnings, and storing one checked leerling in a nakijkronde.
 import * as api from '../api.js'
 import { computeGrade, withSessionRoutes } from './gradingLogic.js'
+import { questionsFor } from './versions.js'
 import { allCriteria, partOf, partsPresent, applies, ROUTES } from './opdracht.js'
 
 export const NEW = 'new'
@@ -106,8 +107,9 @@ export async function saveStep(sid, test, step, student, route) {
   const [session, scores, grades] = await Promise.all([api.getSession(sid), api.getSessionScores(sid), api.getSessionGrades(sid)])
   const scoreMap = {}
   for (const s of scores) scoreMap[`${s.question_id}-${s.student_id}`] = s
-  const st = route ? { ...student, route } : withSessionRoutes([student], session)[0]
-  for (const q of test.questions) {
+  const st0 = withSessionRoutes([student], session)[0]   // also gives the toetsversie
+  const st = route ? { ...st0, route } : st0
+  for (const q of questionsFor(test.questions, st.version)) {
     const k = `${q.id}-${st.id}`
     const prev = scoreMap[k]
     const read = step.items[q.id]

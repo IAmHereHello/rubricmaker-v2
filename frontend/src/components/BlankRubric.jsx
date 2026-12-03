@@ -5,6 +5,7 @@ import { LEVEL_LABELS } from '../constants.js'
 import { formatCijferFormula } from '../utils/gradingLogic.js'
 import { LEVELS, sectionsOf, partOf, applies, levelsFor, levelPoints, routeMax } from '../utils/opdracht.js'
 import { SHEET } from '../utils/printSheets.js'
+import { vq } from '../utils/versions.js'
 
 // Rubrics to print and fill in on paper: for one leerling (name and klas printed)
 // or blank (Naam and Klas written by hand). Every tick box carries `data-omr`, so
@@ -26,9 +27,9 @@ const PAGE_STYLE = {
   boxSizing: 'border-box',
 }
 
-// Questions that apply to a route; route null = all questions.
-export const toetsQuestions = (test, route) =>
-  (test.questions || []).filter(q => !route || (q.routes || []).includes(route))
+// Questions that apply to a route; route null = all questions. version: toetsversie (texts, points).
+export const toetsQuestions = (test, route, version) =>
+  (test.questions || []).filter(q => !route || (q.routes || []).includes(route)).map(q => vq(q, version))
 
 // Routes that have at least one question (toets) or criterion (Grote opdracht).
 export function routesInUse(test, allRoutes) {
@@ -70,7 +71,7 @@ function Line({ label, value, width, omrName }) {
   )
 }
 
-function Header({ kind, test, route, student }) {
+function Header({ kind, test, route, student, version }) {
   return (
     <>
       <div style={{
@@ -79,7 +80,10 @@ function Header({ kind, test, route, student }) {
       }}>
         <div style={{ fontSize: 10, color: '#9ca3af', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 3 }}>{kind}</div>
         <div style={{ fontSize: 19, fontWeight: 700, marginBottom: 6 }}>{test.name}</div>
-        {route && <RouteBadge route={route} />}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {route && <RouteBadge route={route} />}
+          {version && <span className="version-badge" style={{ fontSize: 13 }}>Versie {version}</span>}
+        </div>
       </div>
       <div style={{ display: 'flex', gap: 24, background: '#f9fafb', borderRadius: 6, padding: '12px 14px 14px', marginBottom: 16 }}>
         <Line label="Naam" value={student?.name} width="62%" omrName />
@@ -116,12 +120,12 @@ function TotalRow({ max, note }) {
 
 const th = { padding: '7px 10px', fontWeight: 600, color: '#374151', textAlign: 'left', textTransform: 'none', letterSpacing: 0 }
 
-export function BlankToetsRubric({ test, route, student, showAnswers = false, showGoals = false }) {
-  const questions = toetsQuestions(test, route)
+export function BlankToetsRubric({ test, route, student, version, showAnswers = false, showGoals = false }) {
+  const questions = toetsQuestions(test, route, version)
   const totalMax = questions.reduce((n, q) => n + (q.max_score || 0), 0)
   return (
-    <div data-pdf-section data-pdf-continuation={[student?.name, test.name, route].filter(Boolean).join(' · ')} style={PAGE_STYLE}>
-      <Header kind="Toets" test={test} route={route} student={student} />
+    <div data-pdf-section data-pdf-continuation={[student?.name, test.name, route, version && `versie ${version}`].filter(Boolean).join(' · ')} style={PAGE_STYLE}>
+      <Header kind="Toets" test={test} route={route} student={student} version={version} />
       <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 8 }}>
         Kruis per opgave één hokje aan met het aantal punten. Vergist? Kleur het foute hokje helemaal zwart en kruis het goede aan.
       </div>

@@ -1,12 +1,23 @@
+import { vq, BASE } from './versions.js'
+
 export function isApplicableForQuestion(student, question) {
   return (question.routes || []).includes(student.route)
 }
 
 // Students with the route they had in this session. A session graded before a route change
 // keeps the old route (session.student_routes holds those, keyed by student id).
+// Also adds `version` (the toetsversie, see utils/versions.js) for students on another
+// versie than A in this session.
 export function withSessionRoutes(students, session) {
   const overrides = session?.student_routes || {}
-  return students.map(s => (overrides[s.id] && overrides[s.id] !== s.route ? { ...s, route: overrides[s.id] } : s))
+  const versions = session?.student_versions || {}
+  return students.map(s => {
+    let out = overrides[s.id] && overrides[s.id] !== s.route ? { ...s, route: overrides[s.id] } : s
+    const v = versions[s.id]
+    if (v && v !== BASE) out = { ...out, version: v }
+    else if (out.version) out = { ...out, version: undefined }
+    return out
+  })
 }
 
 // What switching a student to `newRoute` does to the scores in this session:
@@ -202,9 +213,10 @@ export function displayCijfer(test, scored, max, storedGrade, stars = 0) {
 }
 
 // Result for one student from their scores. scoreMap is keyed `${question.id}-${student.id}`.
+// student.version: the toetsversie (see withSessionRoutes); questions are taken as in that versie.
 export function computeGrade(student, questions, scoreMap, gradingMethod, gradeConfig, stars = 0) {
   if (!gradingMethod || !gradeConfig) return null
-  const applicable = questions.filter(q => (q.routes || []).includes(student.route))
+  const applicable = questions.filter(q => (q.routes || []).includes(student.route)).map(q => vq(q, student.version))
 
   if (gradingMethod === 'cijfer') {
     let scored = 0, maxPts = 0
@@ -260,10 +272,11 @@ export function computeGrade(student, questions, scoreMap, gradingMethod, gradeC
 // Per learning goal: the applicable questions with their score and whether the
 // threshold is met. A goal is achieved only when every one of its questions is.
 // `scores` is keyed `${studentId}|${questionId}` (report payload format).
-export function learningGoalResults(questions, scores, studentId) {
+export function learningGoalResults(questions, scores, studentId, version) {
   const goals = []
   const byName = {}
-  questions.forEach(q => {
+  questions.forEach(q0 => {
+    const q = vq(q0, version)
     if (!q.learning_goal || q.learning_goal_threshold == null) return
     const sc = scores[`${studentId}|${q.id}`]
     if (sc?.excluded) return

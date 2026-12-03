@@ -36,5 +36,5 @@ jobs:
         with:
           python-version: "3.12"
 
-      - run: pip install -r backend/requirements.txt pytest
+      - run: pip install -r backend/requirements.txt pytest httpx2
       - run: python -m pytest -q backend/tests

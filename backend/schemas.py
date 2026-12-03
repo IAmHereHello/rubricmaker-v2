@@ -45,6 +45,7 @@ class TestOut(BaseModel):
     grade_config: Optional[dict] = None
     share_id: Optional[str] = None
     levels: Optional[List[str]] = None
+    versions: Optional[List[str]] = None
     model_config = {"from_attributes": True}
 
 
@@ -63,6 +64,7 @@ class QuestionCreate(BaseModel):
     learning_goal_threshold: Optional[int] = None
 
 class QuestionUpdate(BaseModel):
+    version: Optional[str] = None   # versie whose omschrijving/antwoord/punten/leerdoel change (None/"A" = A)
     order: Optional[int] = None
     description: Optional[str] = None
     answer: Optional[str] = None
@@ -85,6 +87,7 @@ class QuestionOut(BaseModel):
     pyramid_level: str
     learning_goal: Optional[str] = None
     learning_goal_threshold: Optional[int] = None
+    versions: Optional[dict] = None
     model_config = {"from_attributes": True}
 
 class QuestionReorder(BaseModel):
@@ -141,6 +144,7 @@ class SessionListOut(BaseModel):
     applicable_routes: List[str] = []
     grading_mode: str = "horizontal"
     student_routes: Dict[int, str] = {}   # route per student in this session, where it differs from the current one
+    student_versions: Dict[int, str] = {}  # versie per student where it is not A
     # Grote opdracht
     is_opdracht: bool = False
     opdracht_done: bool = False
@@ -150,6 +154,9 @@ class SessionListOut(BaseModel):
 class SessionOrderUpdate(BaseModel):
     student_order: List[int]
     stack_closed: Optional[bool] = None
+
+class StudentVersionUpdate(BaseModel):
+    version: str
 
 class StudentRouteUpdate(BaseModel):
     route: Literal["oranje", "geel", "blauw"]
