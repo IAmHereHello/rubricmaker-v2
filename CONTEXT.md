@@ -484,3 +484,16 @@ A whole class moves to a colleague as a `.klas` file (Leerlingen → ⋮ → Kla
 - Routes: imported sessions keep the route they were graded with (SessionStudentRoute); the student's current route is the file's when ticked.
 - "Klas daarna bij mij verwijderen" also deletes the class's toetsafnames (`/klas/delete`), unlike plain Klas verwijderen.
 - Klas bewerken popup (`ClassEditDialog.jsx`): class rename (`/klas/rename` also renames sessions), per student name, colour, class, delete; applied on Opslaan. Per-student Bewerken/Verwijder buttons are gone; clicking a colour badge opens the RoutePicker.
+
+## Toetsversies (A/B/C)
+
+- A toets (not Grote opdracht) can have versions A–F (`Test.versions`, JSON list; null = only A).
+- All versions share structure: number/order of opgaven, routes, domein, niveaulaag. Per version: omschrijving, modelantwoord, max punten, leerdoel + drempel.
+- Version A lives in the normal `Question` columns; other versions in `Question.versions` = `{"B": {field: value}}`.
+- A student's version per nakijkronde: table `session_student_versions` (no row = A).
+- Backend helpers in `backend/versions.py` (`max_score(q, v)`, `VersionLookup`, `set_student_version`, `cap_question_scores`). `sharing.compute_grade(..., version=)` mirrors the JS.
+- Switching: `PUT /sessions/{id}/student/{sid}/version` keeps points per opgave, caps at the new max, regrades, sets `needs_check`.
+- Version endpoints: `POST /tests/{id}/versions`, `GET .../versions/{v}/usage`, `DELETE .../versions/{v}` (A refused).
+- Frontend: `utils/versions.js` (`vq`, `questionsFor`), `withSessionRoutes` adds `student.version`, `computeGrade` applies it. `VersionPicker` renders nothing without versions.
+- Print sheets store the version in `layout.version`; scan import reads it from the QR.
+- Versions travel in .rubric files (diff labels "versie B: antwoord"), results files and .klas files. `_signature` only includes versions when there is more than one, so old klas data stays matched.

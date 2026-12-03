@@ -823,7 +823,7 @@ export default function Grade() {
           : `De beoordeling is opnieuw berekend en blijft ${gradeLabel(g.new)}.`)
       }
       if (parts.length) {
-        parts.push(`${student.name} staat op "te controleren".`)
+        if (g) parts.push(`${student.name} staat op "te controleren".`)
         setRouteNotice(`${student.name} heeft nu versie ${version}. ${parts.join(' ')}`)
       }
     }

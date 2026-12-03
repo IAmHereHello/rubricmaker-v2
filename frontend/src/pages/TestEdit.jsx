@@ -633,7 +633,9 @@ function VersionBar({ test, version, onSelect, onAdd, onRemove, disabled }) {
       {differ.length > 0 && (
         <div className="alert alert-warning" style={{ margin: '10px 0 0', fontSize: 13 }}>
           Let op: de versies hebben niet evenveel punten.{' '}
-          {differ.map(d => `${d.route}: ${Object.entries(d.totals).map(([v, n]) => `${v} ${n}`).join(', ')}`).join(' · ')}.
+          {new Set(differ.map(d => JSON.stringify(d.totals))).size === 1
+            ? `${Object.entries(differ[0].totals).map(([v, n]) => `versie ${v} ${n}`).join(', ')} punten${differ.length > 1 ? ' (alle routes)' : ` (route ${differ[0].route})`}`
+            : differ.map(d => `${d.route}: ${Object.entries(d.totals).map(([v, n]) => `${v} ${n}`).join(', ')}`).join(' · ')}.
           {' '}De normering werkt met percentages, dus dit mag, maar controleer of het klopt.
         </div>
       )}
