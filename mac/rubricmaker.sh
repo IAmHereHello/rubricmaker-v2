@@ -270,7 +270,14 @@ status_write() { # stap(0-5) melding [url] [fout]
     mv -f "$STATUS_DIR/status.tmp" "$STATUS_DIR/status.json"
 }
 
-status_step() { status_write "$1" "$2"; }
+status_step() {
+    if [ "$INSTALL_PAGE" = 1 ]; then
+        # Stappen van install_version vertalen naar de stappen van de installatiepagina.
+        case "$1" in 1) install_page_write 2 ;; 2) install_page_write 3 ;; 3) install_page_write 4 ;; esac
+        return 0
+    fi
+    status_write "$1" "$2"
+}
 
 status_url() { # adres van de voortgangspagina als die nog draait
     local port
@@ -423,6 +430,76 @@ write_status_page() {
 HTML
 }
 
+# ---------- installatiepagina (eerste installatie) ----------
+# Bij installeren is er nog geen Python, dus geen servertje. Daarom een gewoon HTML-bestand
+# dat het script bij elke stap opnieuw schrijft en dat zichzelf elke 2 seconden ververst.
+
+INSTALL_PAGE=0
+INSTALL_PAGE_FILE="$STATUS_DIR/installeren.html"
+INSTALL_STEP=0
+INSTALL_HAD_DATA=0
+INSTALL_STEPS=("Programma's klaarzetten" "Rubricmaker downloaden" "Onderdelen installeren" "App opbouwen" "Snelkoppeling maken" "Rubricmaker starten")
+
+install_page_write() { # stap(1-6) [klaar|fout] [foutmelding]
+    [ "$INSTALL_PAGE" = 1 ] || return 0
+    local step="$1" state="${2:-}" msg="${3:-}" i cls title sub note refresh pct n=${#INSTALL_STEPS[@]}
+    INSTALL_STEP="$step"
+    title="Rubricmaker wordt geïnstalleerd"
+    sub="Eerste installatie, dit duurt een paar minuten. Sluit het Terminal-venster niet."
+    note="Je hoeft niets te doen. Aan het eind opent Rubricmaker vanzelf in een nieuw tabblad."
+    if [ "$INSTALL_HAD_DATA" = 1 ]; then
+        title="Rubricmaker wordt opnieuw geïnstalleerd"
+        sub="Dit duurt een paar minuten. Sluit het Terminal-venster niet."
+        note="$note Je gegevens blijven bewaard."
+    fi
+    refresh='<meta http-equiv="refresh" content="2">'
+    pct=$(( (step - 1) * 100 / n )); [ "$pct" -lt 3 ] && pct=3
+    case "$state" in
+        klaar) title="Klaar!"; sub=""; note="Rubricmaker staat open in een nieuw tabblad. Je kunt dit tabblad en het Terminal-venster sluiten. Volgende keer start je Rubricmaker met het icoon op je bureaublad."; refresh=""; pct=100 ;;
+        fout) title="Installeren is niet gelukt"; sub=""; note="$msg"; refresh="" ;;
+    esac
+    {
+        printf '<!doctype html>\n<html lang="nl">\n<head>\n<meta charset="utf-8">\n%s\n<title>%s</title>\n' "$refresh" "$title"
+        write_status_page | sed -n '/<style>/,/<\/style>/p'
+        printf '</head>\n<body>\n<div class="card">\n<h1>%s</h1>\n' "$title"
+        [ -n "$sub" ] && printf '<p class="sub">%s</p>\n' "$sub"
+        printf '<div class="bar"><div style="width:%s%%;transition:none"></div></div>\n' "$pct"
+        if [ "$state" != fout ]; then
+            printf '<ol>\n'
+            for ((i = 1; i <= n; i++)); do
+                cls=""
+                if [ "$state" = klaar ] || [ "$i" -lt "$step" ]; then cls="done"; elif [ "$i" -eq "$step" ]; then cls="now"; fi
+                printf '<li class="%s"><span class="dot"></span>%s</li>\n' "$cls" "${INSTALL_STEPS[$((i - 1))]}"
+            done
+            printf '</ol>\n'
+        fi
+        [ "$state" = fout ] && printf '<p class="note err">%s</p>\n' "$note" || printf '<p class="note">%s</p>\n' "$note"
+        printf '</div>\n</body>\n</html>\n'
+    } > "$INSTALL_PAGE_FILE.tmp" && mv -f "$INSTALL_PAGE_FILE.tmp" "$INSTALL_PAGE_FILE"
+}
+
+install_page_begin() {
+    [ -n "${RUBRICMAKER_NO_STATUS_PAGE:-}" ] && return 0
+    [ -f "$DATA_DIR/rubricmaker.db" ] && INSTALL_HAD_DATA=1
+    rm -rf "$STATUS_DIR"
+    mkdir -p "$STATUS_DIR"
+    INSTALL_PAGE=1
+    install_page_write 1
+    open_url "file://$INSTALL_PAGE_FILE" || true
+    say "Er is een venster in je browser geopend dat laat zien hoe ver de installatie is."
+    say "Sluit dit Terminal-venster niet tot er 'Klaar!' staat."
+    say ""
+}
+
+install_fail() { # melding voor de pagina, melding voor Terminal
+    install_page_write "$INSTALL_STEP" fout "$1"
+    INSTALL_PAGE=0
+    alert "${2:-$1}"
+    exit 1
+}
+
+INSTALL_HELP="Vraag Michael om hulp en noem dit logbestand: $LOG_DIR/install.log"
+
 # ---------- code ophalen en bouwen ----------
 
 install_version() { # commit-id
@@ -535,6 +612,9 @@ on_exit() {
             status_finish "" "Rubricmaker start niet."
         fi
     fi
+    if [ "$INSTALL_PAGE" = 1 ]; then
+        install_page_write "$INSTALL_STEP" fout "Er ging iets mis. Controleer je internet en plak het installatiecommando opnieuw in Terminal. Lukt het dan nog niet? $INSTALL_HELP"
+    fi
     rm -rf "$LOCK_DIR"
 }
 
@@ -551,6 +631,7 @@ cmd_install() {
     mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$TOOLS_DIR" "$LOG_DIR"
     touch "$INSTALL_DIR/$MARKER"
     take_lock || { alert "Er draait al een installatie of start van Rubricmaker."; exit 1; }
+    install_page_begin
 
     say "[1/4] Benodigde programma's klaarzetten..."
     ensure_uv
@@ -561,17 +642,23 @@ cmd_install() {
     local version
     version="$(latest_version)"
     if [ -z "$version" ]; then
-        alert "Kan GitHub niet bereiken. Controleer je internetverbinding en probeer het opnieuw."
-        exit 1
+        install_fail "Rubricmaker kan GitHub niet bereiken. Controleer je internet en plak het installatiecommando opnieuw in Terminal." \
+            "Kan GitHub niet bereiken. Controleer je internetverbinding en probeer het opnieuw."
     fi
     stop_server
-    install_version "$version" || { alert "Bouwen mislukt. Zie $LOG_DIR/install.log"; exit 1; }
+    install_version "$version" || install_fail "Het opbouwen van de app is mislukt. Plak het installatiecommando nog een keer in Terminal. Lukt het dan nog niet? $INSTALL_HELP" \
+        "Bouwen mislukt. Zie $LOG_DIR/install.log"
 
     say "[3/4] Snelkoppeling op het bureaublad maken..."
+    install_page_write 5
     create_mac_app
 
     say "[4/4] Rubricmaker starten..."
-    start_server || { alert "Rubricmaker start niet. Zie $LOG_DIR/server.log"; exit 1; }
+    install_page_write 6
+    start_server || install_fail "Rubricmaker start niet. Plak het installatiecommando nog een keer in Terminal. Lukt het dan nog niet? Vraag Michael om hulp en noem dit logbestand: $LOG_DIR/server.log" \
+        "Rubricmaker start niet. Zie $LOG_DIR/server.log"
+    install_page_write 6 klaar
+    INSTALL_PAGE=0
     open_url "http://127.0.0.1:$(current_port)"
 
     say ""

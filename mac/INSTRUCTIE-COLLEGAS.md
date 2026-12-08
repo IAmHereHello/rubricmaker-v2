@@ -11,8 +11,8 @@ Rubricmaker draait helemaal op je eigen Mac. Je gegevens (leerlingen, toetsen, c
 curl -fsSL https://edu.nl/43htj | bash
 ```
 
-3. Wacht tot er **Klaar!** staat. Rubricmaker opent vanzelf in je browser. Je hoeft geen wachtwoord in te voeren.
-4. Je mag Terminal nu sluiten.
+3. Je browser opent een pagina die laat zien hoe ver de installatie is. Je hoeft niets te doen en geen wachtwoord in te voeren. **Sluit Terminal niet** zolang er wordt geïnstalleerd.
+4. Als alles klaar is, opent Rubricmaker vanzelf in een nieuw tabblad en staat er **Klaar!**. Je mag Terminal en de installatiepagina dan sluiten.
 
 ## Gebruiken
 
@@ -22,14 +22,14 @@ Werkt het icoon op je bureaublad niet meer? Je vindt Rubricmaker ook via `Cmd + 
 
 ## Updates
 
-Gaan vanzelf. Als er een nieuwe versie is, zie je bij het opstarten een melding en duurt het starten één keer ongeveer een minuut.
+Gaan vanzelf. Is er een nieuwe versie, dan opent bij het opstarten een pagina in je browser die laat zien hoe ver het bijwerken is. Dat duurt één keer een à twee minuten. Daarna gaat de pagina vanzelf door naar Rubricmaker.
 
 ## Goed om te weten
 
 - Je gegevens staan in de map **Rubricmaker** in je thuismap. Gooi die map niet weg.
-- Er wordt automatisch elke dag een reservekopie gemaakt in `Rubricmaker/data/backups`. Die staat wel op dezelfde Mac, dus zet ook Time Machine aan als je dat nog niet hebt.
+- Er wordt automatisch elke dag en vóór elke update een reservekopie gemaakt in `Rubricmaker/data/backups`. Die staat wel op dezelfde Mac, dus zet ook Time Machine aan als je dat nog niet hebt.
 - Rubricmaker werkt alleen op jouw Mac. Collega's kunnen niet bij jouw gegevens, en jij niet bij die van hen.
 
 ## Problemen?
 
-Voer het installatiecommando hierboven gewoon nog een keer uit. Je gegevens blijven daarbij bewaard.
+Voer het installatiecommando hierboven gewoon nog een keer uit. Je gegevens blijven daarbij bewaard. Lukt het dan nog niet, vraag Michael om hulp.
