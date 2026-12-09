@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import * as api from '../api.js'
 import { withSessionRoutes } from '../utils/gradingLogic.js'
+import MathText from '../components/MathText.jsx'
 import { hasVersions, testVersions, sessionVersions, BASE } from '../utils/versions.js'
 import {
   ROUTES, parseClipboard, matchName, questionColumns, allowedText, headerMapping,
@@ -323,9 +324,9 @@ export default function MatrixGrade() {
               <th>Route</th>
               {versions && <th>Versie</th>}
               {columns.map(c => (
-                <th key={c.idx} className="mx-q" title={c.description}>
+                <th key={c.idx} className="mx-q" title={c.description.replace(/\$/g, '')}>
                   <div className="mx-qtitle">{c.title}</div>
-                  <div className="mx-qdesc">{c.description}</div>
+                  <div className="mx-qdesc"><MathText text={c.description} /></div>
                 </th>
               ))}
               <th className="mx-comment">Opmerking</th>

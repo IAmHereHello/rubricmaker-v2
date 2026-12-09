@@ -436,7 +436,7 @@ export default function InhalerGrade() {
             <table style={{ width: '100%', fontSize: 13 }}>
               <thead>
                 <tr style={{ background: '#f5f7fb' }}>
-                  <th style={{ padding: '8px 12px', textAlign: 'left' }}>V#</th>
+                  <th style={{ padding: '8px 12px', textAlign: 'left' }}>Vraag</th>
                   <th style={{ padding: '8px 12px', textAlign: 'left' }}>Domein</th>
                   <th style={{ padding: '8px 12px', textAlign: 'left' }}>Niveaulaag</th>
                   <th style={{ padding: '8px 12px', textAlign: 'right' }}>Max</th>

@@ -860,7 +860,7 @@ tr:hover td { background: #fafbfd; }
 .matrix-scroll { overflow: auto; max-height: 70vh; border: 1px solid #d6dbe4; border-radius: 6px; background: #fff; }
 .matrix-table { border-collapse: separate; border-spacing: 0; font-size: 13px; width: max-content; min-width: 100%; }
 .matrix-table th, .matrix-table td { border-right: 1px solid #e3e7ee; border-bottom: 1px solid #e3e7ee; padding: 0; white-space: nowrap; }
-.matrix-table thead th { position: sticky; top: 0; z-index: 2; background: #f3f5f9; padding: 6px 8px; text-align: left; font-weight: 600; color: #1e3a5f; vertical-align: bottom; }
+.matrix-table thead th { text-transform: none; letter-spacing: 0; position: sticky; top: 0; z-index: 2; background: #f3f5f9; padding: 6px 8px; text-align: left; font-weight: 600; color: #1e3a5f; vertical-align: bottom; }
 .matrix-table thead tr.mx-allowed th { top: 49px; background: #eef1f6; font-weight: 500; color: #555; font-size: 12px; padding: 4px 8px; vertical-align: middle; }
 .matrix-table .mx-sticky { position: sticky; left: 0; z-index: 1; background: #fff; }
 .matrix-table thead .mx-sticky { z-index: 3; background: #f3f5f9; }

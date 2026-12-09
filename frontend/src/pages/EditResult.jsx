@@ -278,7 +278,7 @@ export default function EditResult() {
         <table style={{ width: '100%', fontSize: 13 }}>
           <thead>
             <tr style={{ background: '#f5f7fb' }}>
-              <th style={{ ...cell, textAlign: 'left' }}>V#</th>
+              <th style={{ ...cell, textAlign: 'left' }}>Vraag</th>
               <th style={{ ...cell, textAlign: 'left' }}>Domein</th>
               <th style={{ ...cell, textAlign: 'left' }}>Niveaulaag</th>
               <th style={{ ...cell, textAlign: 'right' }}>Max</th>

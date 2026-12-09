@@ -240,7 +240,7 @@ export function checkMatrix(rows, columns, students, versions) {
     else if (!r.sure && !r.manual && r.pasted) add(r, 'warning', `"${r.pasted}" gekoppeld aan ${who}: klopt dat?`)
     if (versions && versions.length > 1 && !versions.includes(r.version || BASE)) add(r, 'error', `${who}: onbekende versie "${r.version}"`)
     if (r.studentId && !ROUTES.includes(r.route)) add(r, 'error', `${who}: kies een route`)
-    if (!data) continue
+    if (!data || !r.studentId) continue
     let empty = 0
     for (const col of columns) {
       const q = rowQuestion(col, r)
