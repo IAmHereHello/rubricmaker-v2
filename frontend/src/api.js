@@ -1,3 +1,4 @@
+import { normalizeTest } from './utils/versions.js'
 import axios from 'axios'
 
 const http = axios.create({ baseURL: '/api' })
@@ -24,7 +25,8 @@ export const getTests = () => http.get('/tests').then(r => r.data)
 
 export const createTest = (data) => http.post('/tests', data).then(r => r.data)
 
-export const getTest = (id) => http.get(`/tests/${id}`).then(r => r.data)
+// test.questions = versie A's vragen; test.allQuestions = the vragen of every versie
+export const getTest = (id) => http.get(`/tests/${id}`).then(r => normalizeTest(r.data))
 
 export const updateTest = (id, data) => http.put(`/tests/${id}`, data).then(r => r.data)
 
@@ -33,13 +35,13 @@ export const deleteTest = (id) => http.delete(`/tests/${id}`).then(r => r.data)
 // ── Questions ─────────────────────────────────────────────────────────────────
 
 export const addTestVersion = (id, copy_from) =>
-  http.post(`/tests/${id}/versions`, { copy_from }).then(r => r.data)
+  http.post(`/tests/${id}/versions`, { copy_from }).then(r => normalizeTest(r.data))
 
 export const getTestVersionUsage = (id, version) =>
   http.get(`/tests/${id}/versions/${version}/usage`).then(r => r.data)
 
 export const deleteTestVersion = (id, version) =>
-  http.delete(`/tests/${id}/versions/${version}`).then(r => r.data)
+  http.delete(`/tests/${id}/versions/${version}`).then(r => ({ ...r.data, test: normalizeTest(r.data.test) }))
 
 export const createQuestion = (data) => http.post('/questions', data).then(r => r.data)
 
@@ -69,8 +71,12 @@ export const setSessionMode = (id, grading_mode) =>
 // Take a student without points out of the stack: they become an inhaler.
 export const makeInhaler = (session_id, student_id) =>
   http.post(`/sessions/${session_id}/student/${student_id}/inhaler`).then(r => r.data)
-export const switchStudentVersion = (session_id, student_id, version) =>
-  http.put(`/sessions/${session_id}/student/${student_id}/version`, { version }).then(r => r.data)
+// points: 'move' (punten overnemen per vraagnummer) or 'wipe' (punten wissen)
+export const switchStudentVersion = (session_id, student_id, version, points = 'move') =>
+  http.put(`/sessions/${session_id}/student/${student_id}/version`, { version, points }).then(r => r.data)
+
+export const setSessionVersions = (session_id, versions) =>
+  http.put(`/sessions/${session_id}/versions`, { versions }).then(r => r.data)
 
 export const switchStudentRoute = (session_id, student_id, route) =>
   http.put(`/sessions/${session_id}/student/${student_id}/route`, { route }).then(r => r.data)
@@ -277,4 +283,4 @@ export const scanPageUrl = (id, n) => `/api/scan-imports/${id}/pages/${n}`
 
 // Normering changed: which stored results would change, and recalculating them
 export const regradePreview = (id, data) => http.post(`/tests/${id}/regrade-preview`, data).then(r => r.data)
-export const regradeTest = (id, includeManual) => http.post(`/tests/${id}/regrade`, { include_manual: includeManual }).then(r => r.data)
+export const regradeTest = (id, includeManual, version) => http.post(`/tests/${id}/regrade`, { include_manual: includeManual, version }).then(r => r.data)

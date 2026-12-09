@@ -2,7 +2,7 @@
 // warnings, and storing one checked leerling in a nakijkronde.
 import * as api from '../api.js'
 import { computeGrade, withSessionRoutes } from './gradingLogic.js'
-import { questionsFor } from './versions.js'
+import { testForVersion } from './versions.js'
 import { allCriteria, partOf, partsPresent, applies, ROUTES } from './opdracht.js'
 
 export const NEW = 'new'
@@ -109,7 +109,8 @@ export async function saveStep(sid, test, step, student, route) {
   for (const s of scores) scoreMap[`${s.question_id}-${s.student_id}`] = s
   const st0 = withSessionRoutes([student], session)[0]   // also gives the toetsversie
   const st = route ? { ...st0, route } : st0
-  for (const q of questionsFor(test.questions, st.version)) {
+  const tv = testForVersion(test, st.version)   // that versie's own vragen and normering
+  for (const q of tv.questions) {
     const k = `${q.id}-${st.id}`
     const prev = scoreMap[k]
     const read = step.items[q.id]
@@ -136,11 +137,11 @@ export async function saveStep(sid, test, step, student, route) {
     }
   }
   const old = grades.find(g => g.student_id === st.id)
-  if (test.grading_method && !(old?.is_manual)) {
-    const grade = computeGrade(st, test.questions, scoreMap, test.grading_method, test.grade_config, old?.stars || 0)
+  if (tv.grading_method && !(old?.is_manual)) {
+    const grade = computeGrade(st, tv.questions, scoreMap, tv.grading_method, tv.grade_config, old?.stars || 0)
     if (grade != null) {
       await api.upsertStudentGrade(sid, st.id, {
-        grade, is_manual: false, review_done: true, stars: test.grading_method === 'cijfer' ? (old?.stars || 0) : 0,
+        grade, is_manual: false, review_done: true, stars: tv.grading_method === 'cijfer' ? (old?.stars || 0) : 0,
       })
     }
   }

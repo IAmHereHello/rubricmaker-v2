@@ -3,7 +3,8 @@ import { useParams, useNavigate } from 'react-router-dom'
 import * as api from '../api.js'
 import RouteBadge from '../components/RouteBadge.jsx'
 import VersionPicker from '../components/VersionPicker.jsx'
-import { vq, BASE } from '../utils/versions.js'
+import { BASE, testForVersion } from '../utils/versions.js'
+import VersionSwitchDialog from '../components/VersionSwitchDialog.jsx'
 import CijferInput from '../components/CijferInput.jsx'
 import StarInput from '../components/StarInput.jsx'
 import { pyramidLabel } from '../constants.js'
@@ -41,8 +42,11 @@ export default function EditResult() {
   const sid = Number(studentId)
 
   const [session, setSession] = useState(null)
-  const [test, setTest]       = useState(null)
+  const [fullTest, setFullTest] = useState(null)   // all versies
   const [student, setStudent] = useState(null)
+  // The student's (draft) versie: its own vragen and normering
+  const test = useMemo(() => (fullTest ? testForVersion(fullTest, student?.version) : null), [fullTest, student?.version])
+  const [pendingVersion, setPendingVersion] = useState(null)
   const [saved, setSaved]     = useState({})      // question_id → stored score
   const [stored, setStored]   = useState(null)    // stored StudentGrade or null
   const [draft, setDraft]     = useState({})      // question_id → { points: string, comment: string }
@@ -69,7 +73,7 @@ export default function EditResult() {
         const byQ = {}
         for (const s of sc) if (s.student_id === sid) byQ[s.question_id] = s
         const d = {}
-        for (const q of t.questions) {
+        for (const q of t.allQuestions) {
           const s = byQ[q.id]
           d[q.id] = {
             points: s && !s.excluded && s.points !== null ? String(s.points) : '',
@@ -79,7 +83,7 @@ export default function EditResult() {
         const g = grades.find(x => x.student_id === sid) ?? null
 
         setSession(sess)
-        setTest(t)
+        setFullTest(t)
         setStudent(stud)
         setOrigVersion(stud.version || BASE)
         setSaved(byQ)
@@ -98,8 +102,7 @@ export default function EditResult() {
   // Questions follow the student's current route (it may have changed since grading)
   const rows = useMemo(() => {
     if (!test || !student) return []
-    return test.questions.map((q0, i) => {
-      const q = vq(q0, student.version)
+    return test.questions.map((q, i) => {
       const applicable = isApplicableForQuestion(student, q)
       const d = draft[q.id] || { points: '', comment: '' }
       return { q, nr: i + 1, applicable, ...d, value: applicable ? parsePoints(d.points, q.max_score) : null }
@@ -160,6 +163,29 @@ export default function EditResult() {
     return `Beheerst vanaf ${label(cfg.beheerst)}, Expert vanaf ${label(cfg.expert)}`
   }, [student?.route, test?.grading_method, test?.grade_config])
 
+  // Switch the draft to versie v. 'move': points go to the same vraagnummer (capped); 'wipe': empty.
+  function applyVersionSwitch(v, mode) {
+    const from = testForVersion(fullTest, student.version).questions
+    const to = testForVersion(fullTest, v).questions
+    setDraft(d => {
+      const out = { ...d }
+      to.forEach((q, i) => {
+        const old = from[i] ? d[from[i].id] : null
+        if (mode === 'move' && old) {
+          const n = old.points === '' ? '' : String(Math.min(Number(old.points), q.max_score))
+          out[q.id] = { points: Number.isNaN(Number(n)) ? old.points : n, comment: old.comment }
+        } else {
+          out[q.id] = { points: '', comment: '' }
+        }
+      })
+      return out
+    })
+    setStudent(st => ({ ...st, version: v === BASE ? undefined : v }))
+    setGrade(null)
+    setIsManual(false)
+    setPendingVersion(null)
+  }
+
   function setField(qid, field, value) {
     setDraft(d => ({ ...d, [qid]: { ...d[qid], [field]: value } }))
   }
@@ -182,7 +208,8 @@ export default function EditResult() {
     setError('')
     try {
       if ((student.version || BASE) !== origVersion) {
-        await api.switchStudentVersion(Number(id), sid, student.version || BASE)
+        // The draft already holds the points for the new versie; the old versie's points go
+        await api.switchStudentVersion(Number(id), sid, student.version || BASE, 'wipe')
       }
       for (const r of rows) {
         const prev = saved[r.q.id]
@@ -232,13 +259,17 @@ export default function EditResult() {
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 20 }}>
         <h1 style={{ margin: 0 }}>{student.name}</h1>
         <RouteBadge route={student.route} />
-        <VersionPicker test={test} value={student.version}
-                       onChange={v => setStudent(st => ({ ...st, version: v === BASE ? undefined : v }))} />
+        <VersionPicker test={fullTest} value={student.version} onChange={v => setPendingVersion(v)} />
       </div>
       {(student.version || BASE) !== origVersion && (
         <div className="alert alert-warning" style={{ fontSize: 13 }}>
-          Versie gewijzigd van {origVersion} naar {student.version || BASE}. De punten blijven per vraag staan; controleer ze tegen het antwoordmodel van versie {student.version || BASE}. Wordt pas bewaard bij Opslaan.
+          Versie gewijzigd van {origVersion} naar {student.version || BASE}. Controleer de punten tegen het antwoordmodel van versie {student.version || BASE}. Wordt pas bewaard bij Opslaan.
         </div>
+      )}
+      {pendingVersion && (
+        <VersionSwitchDialog name={student.name} from={student.version || BASE} to={pendingVersion}
+          pointCount={rows.filter(r => typeof r.value === 'number').length}
+          onChoose={mode => applyVersionSwitch(pendingVersion, mode)} onCancel={() => setPendingVersion(null)} />
       )}
 
       <div className="card" style={{ padding: 0 }}>

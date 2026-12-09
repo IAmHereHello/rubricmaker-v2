@@ -4,7 +4,7 @@ import * as api from '../api.js'
 import RouteBadge from '../components/RouteBadge.jsx'
 import RoutePicker from '../components/RoutePicker.jsx'
 import VersionPicker from '../components/VersionPicker.jsx'
-import { BASE, hasVersions, testVersions, questionsFor } from '../utils/versions.js'
+import { BASE, hasVersions, testVersions, testForVersion } from '../utils/versions.js'
 import MathText from '../components/MathText.jsx'
 import BackButton from '../components/BackButton.jsx'
 import { readPage } from '../utils/scanReader.js'
@@ -166,8 +166,9 @@ export default function ScanReview() {
     ? (step.chosenVersion || (testVersions(test).includes(step.version) ? step.version : null) || currentVersion)
     : BASE
   // The toets as in that versie (max. punten, texts)
-  const vtest = useMemo(() => (test && test.grading_method !== 'opdracht' && version !== BASE
-    ? { ...test, questions: questionsFor(test.questions, version) } : test), [test, version])
+  // The versie's own vragen and normering
+  const vtest = useMemo(() => (test && test.grading_method !== 'opdracht'
+    ? testForVersion(test, version) : test), [test, version])
 
   const dupCount = useMemo(() => {
     const m = {}
@@ -237,7 +238,7 @@ export default function ScanReview() {
       const over = routeRows(vtest, step, route).rows.find(({ item: q }) => step.items[q.id]?.value != null && step.items[q.id].value > q.max_score)
       if (over) { setError(`Opgave ${over.n}: het maximum is ${over.item.max_score}.`); return }
     }
-    const missing = missingRequired(test, step, route)
+    const missing = missingRequired(vtest, step, route)
     if (missing.length) {
       const one = missing.length === 1
       setError(test.grading_method === 'opdracht'
@@ -476,7 +477,7 @@ export default function ScanReview() {
                   {student && test && route ? (
                     <RoutePicker
                       route={route} studentName={student.name} busy={busy}
-                      available={routesOf(test)}
+                      available={routesOf(vtest || test)}
                       onSwitch={r => editStep(x => ({ ...x, chosenRoute: r === currentRoute ? null : r }))}
                       hint="Wordt opgeslagen bij Verder en geldt vanaf deze toets. Eerdere toetsen houden hun route."
                     />
@@ -562,7 +563,7 @@ function StepWarnings({ step, student, duplicate, changes, route, currentRoute, 
     lines.push(`Dit blad is geprint voor versie ${step.version}; je kijkt het na als versie ${version}. Controleer de punten tegen het antwoordmodel van versie ${version}.`)
   }
   if (hasVersionsNow && student && version !== currentVersion) {
-    lines.push(`Bij Verder krijgt ${student.name} versie ${version} voor deze toets (nu: ${currentVersion}). Punten blijven per opgave staan.`)
+    lines.push(`Bij Verder krijgt ${student.name} versie ${version} voor deze toets (nu: ${currentVersion}). Punten die al stonden gaan mee naar het vraagnummer in versie ${version}.`)
   }
   if (step.fallback === 'layout') lines.push('De QR-code was niet te gebruiken: gelezen met de laatst geprinte indeling. Kijk of de kaders op de hokjes vallen.')
   if (step.fallback === 'none') lines.push('Geen geprinte indeling gevonden: vul de punten zelf in, de scan staat ernaast.')

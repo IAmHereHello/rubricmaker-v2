@@ -5,7 +5,7 @@ import { LEVEL_LABELS } from '../constants.js'
 import { formatCijferFormula } from '../utils/gradingLogic.js'
 import { LEVELS, sectionsOf, partOf, applies, levelsFor, levelPoints, routeMax } from '../utils/opdracht.js'
 import { SHEET } from '../utils/printSheets.js'
-import { vq } from '../utils/versions.js'
+import { testQuestions } from '../utils/versions.js'
 
 // Rubrics to print and fill in on paper: for one leerling (name and klas printed)
 // or blank (Naam and Klas written by hand). Every tick box carries `data-omr`, so
@@ -29,7 +29,7 @@ const PAGE_STYLE = {
 
 // Questions that apply to a route; route null = all questions. version: toetsversie (texts, points).
 export const toetsQuestions = (test, route, version) =>
-  (test.questions || []).filter(q => !route || (q.routes || []).includes(route)).map(q => vq(q, version))
+  testQuestions(test, version).filter(q => !route || (q.routes || []).includes(route))
 
 // Routes that have at least one question (toets) or criterion (Grote opdracht).
 export function routesInUse(test, allRoutes) {
@@ -37,7 +37,7 @@ export function routesInUse(test, allRoutes) {
     const crits = sectionsOf(test).flatMap(s => s.criteria || [])
     return allRoutes.filter(r => crits.some(c => applies(c, r)))
   }
-  return allRoutes.filter(r => (test.questions || []).some(q => (q.routes || []).includes(r)))
+  return allRoutes.filter(r => (test.allQuestions || test.questions || []).some(q => (q.routes || []).includes(r)))
 }
 
 // Tick box; the number inside is light grey so it hardly counts when reading a scan.

@@ -5,7 +5,7 @@ import RouteBadge from '../components/RouteBadge.jsx'
 import CijferInput from '../components/CijferInput.jsx'
 import StarInput from '../components/StarInput.jsx'
 import { pyramidLabel } from '../constants.js'
-import { questionsFor, hasVersions } from '../utils/versions.js'
+import { hasVersions, testForVersion } from '../utils/versions.js'
 import { displayCijfer, formatCijfer, calcCijfer, shiftCijfer, formatCijferFormula, gradeLabel, computeGrade, withSessionRoutes } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
 
@@ -25,7 +25,7 @@ export default function Review() {
   const navigate = useNavigate()
 
   const [session, setSession]   = useState(null)
-  const [test, setTest]         = useState(null)
+  const [fullTest, setFullTest] = useState(null)   // all versies
   const [students, setStudents] = useState([])
   const [scoreMap, setScoreMap] = useState({})  // key: `${q.id}-${s.id}`
   const [gradeMap, setGradeMap] = useState({})  // key: student_id → {grade, is_manual}
@@ -72,7 +72,7 @@ export default function Review() {
           .filter(Boolean)
 
         setSession(sess)
-        setTest(t)
+        setFullTest(t)
         setStudents(ordered)
 
         // Resume: find first student whose review is not done
@@ -100,6 +100,8 @@ export default function Review() {
 
   // ── Current student ───────────────────────────────────────────────────────
   const student = students[sIdx]
+  // The current student's versie: its own vragen and normering
+  const test = useMemo(() => (fullTest ? testForVersion(fullTest, student?.version) : null), [fullTest, student?.version])
 
   // ── Per-student computed grade ────────────────────────────────────────────
   const localGrade = gradeMap[student?.id]
@@ -119,7 +121,7 @@ export default function Review() {
   // ── Score table rows ──────────────────────────────────────────────────────
   const scoreRows = useMemo(() => {
     if (!student || !test) return []
-    return questionsFor(test.questions, student.version).map((q, i) => {
+    return test.questions.map((q, i) => {
       const sc = scoreMap[`${q.id}-${student.id}`]
       return {
         q, nr: i + 1,
@@ -159,7 +161,7 @@ export default function Review() {
   // ── Learning goal summary (for goals-based grading) ───────────────────────
   const goalSummary = useMemo(() => {
     if (!student || !test || test.grading_method !== 'goals') return null
-    const applicable = questionsFor(test.questions, student.version).filter(q => (q.routes || []).includes(student.route))
+    const applicable = test.questions.filter(q => (q.routes || []).includes(student.route))
     const groups = {}
     for (const q of applicable) {
       if (!q.learning_goal || q.learning_goal_threshold == null) continue
@@ -336,7 +338,7 @@ export default function Review() {
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 20 }}>
         <h1 style={{ margin: 0 }}>{student.name}</h1>
         <RouteBadge route={student.route} />
-        {hasVersions(test) && <span className="version-badge">Versie {student.version || 'A'}</span>}
+        {hasVersions(fullTest) && <span className="version-badge">Versie {student.version || 'A'}</span>}
         <span className="text-muted" style={{ fontSize: 13 }}>
           Leerling {sIdx + 1} van {students.length}
         </span>

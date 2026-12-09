@@ -3,7 +3,7 @@ import { GoalRequirement, GoalSummary } from './LearningGoals.jsx'
 import { LEVEL_LABELS } from '../constants.js'
 import { STAR_VALUE, isCijferGrade, gradeLabel, formatCijferFormula, formatCijfer, displayCijfer, learningGoalResults, gradeExplanation } from '../utils/gradingLogic.js'
 import MathText from './MathText.jsx'
-import { questionsFor } from '../utils/versions.js'
+import { questionsFor, gradingOf } from '../utils/versions.js'
 
 const GRADE_STYLES = {
   expert: { background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' },
@@ -37,9 +37,10 @@ const PAGE_STYLE = {
   boxSizing: 'border-box',
 }
 
-export default function StudentRubric({ student, test, session, questions: allQuestions, scores, grade, showCijfer, showGoalsPage = true }) {
-  // The opgaven as in the student's toetsversie (text, answer, points, leerdoel)
+export default function StudentRubric({ student, test: fullTest, session, questions: allQuestions, scores, grade, showCijfer, showGoalsPage = true }) {
+  // The vragen and normering of the student's toetsversie
   const questions = questionsFor(allQuestions, student.version)
+  const test = { ...fullTest, ...gradingOf(fullTest, student.version) }
   const applicable = questions.filter(q => !scores[`${student.id}|${q.id}`]?.excluded)
 
   let totalScored = 0, totalMax = 0
@@ -56,7 +57,7 @@ export default function StudentRubric({ student, test, session, questions: allQu
     ? displayCijfer(test, totalScored, totalMax, grade?.grade, grade?.stars)
     : null
 
-  const goals = learningGoalResults(questions, scores, student.id)
+  const goals = learningGoalResults(questions, scores, student.id, student.version)
   const goalsAchieved = goals.filter(g => g.achieved).length
   const goalsTotal = goals.length
 

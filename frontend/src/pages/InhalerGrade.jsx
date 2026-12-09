@@ -5,8 +5,9 @@ import RouteBadge from '../components/RouteBadge.jsx'
 import CijferInput from '../components/CijferInput.jsx'
 import StarInput from '../components/StarInput.jsx'
 import { pyramidLabel } from '../constants.js'
-import { vq, questionsFor, BASE } from '../utils/versions.js'
+import { BASE, hasVersions, testForVersion } from '../utils/versions.js'
 import VersionPicker from '../components/VersionPicker.jsx'
+import VersionSwitchDialog from '../components/VersionSwitchDialog.jsx'
 import { isApplicableForQuestion, displayCijfer, formatCijfer, calcCijfer, shiftCijfer, formatCijferFormula, gradeLabel, computeGrade, withSessionRoutes } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
 
@@ -24,14 +25,16 @@ export default function InhalerGrade() {
   const navigate = useNavigate()
 
   const [session, setSession]   = useState(null)
-  const [test, setTest]         = useState(null)
+  const [fullTest, setFullTest] = useState(null)   // all versies
   const [student, setStudent]   = useState(null)
+  // The student's versie: its own vragen and normering
+  const test = useMemo(() => (fullTest ? testForVersion(fullTest, student?.version) : null), [fullTest, student?.version])
   const [scoreMap, setScoreMap] = useState({})
   const [qIdx, setQIdx]         = useState(0)
   const [inputVal, setInputVal] = useState('')
   const [saving, setSaving]     = useState(false)
   const [error, setError]       = useState('')
-  const [phase, setPhase]       = useState('loading')  // 'loading' | 'grading' | 'review'
+  const [phase, setPhase]       = useState('loading')  // 'loading' | 'version' | 'grading' | 'review'
 
   // Review state
   const [manualGrade, setManualGrade] = useState(null)
@@ -61,7 +64,7 @@ export default function InhalerGrade() {
         if (!stud) { setError('Leerling niet gevonden.'); return }
 
         setSession(sess)
-        setTest(t)
+        setFullTest(t)
         setStudent(stud)
 
         // Already completed → back to inhalers
@@ -70,6 +73,24 @@ export default function InhalerGrade() {
           return
         }
 
+        // A toets with versies: first choose which versie this inhaler made (any versie of the map)
+        const hasPoints = sc.some(x => x.student_id === stud.id && x.points !== null && !x.excluded)
+        const chosen = (sess.version_chosen || []).includes(stud.id)
+        if (hasVersions(t) && !hasPoints && !chosen) {
+          setScoreMap(sm)
+          setPhase('version')
+          return
+        }
+        await begin(testForVersion(t, stud.version), stud, sm, sess)
+      } catch {
+        setError('Fout bij laden.')
+      }
+    }
+    load()
+  }, [id, studentId])
+
+  // Start (or resume) grading `stud` on test `t` (one versie).
+  async function begin(t, stud, sm, sess) {
         // Find first applicable question without a non-null score (resume point)
         let resumeQ = -1
         for (let i = 0; i < t.questions.length; i++) {
@@ -114,12 +135,7 @@ export default function InhalerGrade() {
           const existing = sm[`${t.questions[resumeQ].id}-${stud.id}`]
           setInputVal(existing?.points !== null && existing?.points !== undefined ? String(existing.points) : '')
         }
-      } catch {
-        setError('Fout bij laden.')
-      }
-    }
-    load()
-  }, [id, studentId])
+  }
 
   // Auto-focus score input
   useEffect(() => {
@@ -135,33 +151,60 @@ export default function InhalerGrade() {
   }, [editKey])
 
   // ── Derived ───────────────────────────────────────────────────────────────────
-  const currentQuestion = vq(test?.questions[qIdx], student?.version)
+  const currentQuestion = test?.questions[qIdx]
   const [versionBusy, setVersionBusy] = useState(false)
   const [versionNotice, setVersionNotice] = useState('')
+  const [pendingVersion, setPendingVersion] = useState(null)   // asks "wil je wisselen?"
 
-  // Inhalers often make another versie: switching keeps points per opgave (capped at the new max.)
-  async function switchVersion(v) {
+  // First choice of the versie: no points yet, nothing to ask
+  async function chooseVersion(v) {
+    if (versionBusy) return
+    setVersionBusy(true)
+    setError('')
+    try {
+      await api.switchStudentVersion(id, student.id, v, 'wipe')
+      const stud = { ...student, version: v === BASE ? undefined : v }
+      setStudent(stud)
+      setSession(s => ({ ...s, version_chosen: [...(s.version_chosen || []), stud.id] }))
+      await begin(testForVersion(fullTest, v), stud, scoreMap, session)
+    } catch {
+      setError('Versie opslaan mislukt.')
+    } finally {
+      setVersionBusy(false)
+    }
+  }
+
+  const ownPointCount = Object.values(scoreMap).filter(x => x.student_id === student?.id && x.points !== null && !x.excluded).length
+
+  // Switching after the versie was chosen: the popup asks what happens with the points
+  async function switchVersion(v, points) {
     if (versionBusy || (student.version || BASE) === v) return
     setVersionBusy(true)
     setError('')
     try {
       if (phase !== 'review') await persistCurrentScore()
-      const res = await api.switchStudentVersion(id, student.id, v)
-      setStudent(st => ({ ...st, version: v === BASE ? undefined : v }))
-      if (res.capped?.length) {
-        const sc = await api.getSessionScores(id)
-        const sm = {}
-        for (const x of sc) sm[`${x.question_id}-${x.student_id}`] = x
-        setScoreMap(sm)
-        const here = res.capped.find(c => c.question_id === currentQuestion?.id)
-        if (here) setInputVal(String(here.new))
-        const nr = qid => test.questions.findIndex(q => q.id === qid) + 1
-        setVersionNotice(`Afgekapt op de max. punten van versie ${v}: ${res.capped.map(c => `vraag ${nr(c.question_id)} (${c.old} → ${c.new})`).join(', ')}.`)
-      } else setVersionNotice('')
+      const from = student.version || BASE
+      const res = await api.switchStudentVersion(id, student.id, v, points)
+      const stud = { ...student, version: v === BASE ? undefined : v }
+      setStudent(stud)
+      const sc = await api.getSessionScores(id)
+      const sm = {}
+      for (const x of sc) sm[`${x.question_id}-${x.student_id}`] = x
+      setScoreMap(sm)
+      const tv = testForVersion(fullTest, v)
+      const nr = qid => tv.questions.findIndex(q => q.id === qid) + 1
+      const parts = [`${student.name} heeft nu versie ${v} (was ${from}).`]
+      if (points === 'wipe') parts.push('De punten zijn gewist.')
+      if (res.capped?.length) parts.push(`Afgekapt op de max. punten van versie ${v}: ${res.capped.map(c => `vraag ${nr(c.question_id)} (${c.old} → ${c.new})`).join(', ')}.`)
+      if (res.dropped) parts.push(`${res.dropped === 1 ? '1 score viel' : `${res.dropped} scores vielen`} weg (vraag bestaat niet in versie ${v}).`)
+      setVersionNotice(parts.join(' '))
+      setPhase('loading')
+      await begin(tv, stud, sm, session)
     } catch {
       setError('Versie wijzigen mislukt.')
     } finally {
       setVersionBusy(false)
+      setPendingVersion(null)
     }
   }
 
@@ -322,7 +365,7 @@ export default function InhalerGrade() {
   // Score rows for review table
   const scoreRows = useMemo(() => {
     if (!student || !test) return []
-    return questionsFor(test.questions, student.version).map((q, i) => {
+    return test.questions.map((q, i) => {
       const sc = scoreMap[`${q.id}-${student.id}`]
       return { q, nr: i + 1, excluded: sc?.excluded ?? false, points: sc?.excluded ? null : (sc?.points ?? null) }
     })
@@ -346,13 +389,33 @@ export default function InhalerGrade() {
   )
   if (!test || !student || phase === 'loading') return <div className="page"><p>Laden...</p></div>
 
+  if (phase === 'version') return (
+    <div className="page" style={{ maxWidth: 640, marginLeft: 'auto', marginRight: 'auto' }}>
+      {error && <div className="alert alert-error">{error}</div>}
+      <div style={{ fontSize: 12, fontWeight: 700, color: '#888', textTransform: 'uppercase', letterSpacing: '.5px', marginBottom: 4 }}>
+        Inhaler · {session.class_name} · {fullTest.name}
+      </div>
+      <h1 style={{ marginBottom: 12 }}>{student.name}</h1>
+      <div className="card">
+        <p style={{ marginBottom: 12 }}>Welke versie heeft {student.name} gemaakt?</p>
+        <VersionPicker test={fullTest} value={null} label="" onChange={chooseVersion} disabled={versionBusy} />
+      </div>
+    </div>
+  )
+
   const progressPct = phase === 'review' ? 100 : Math.round((qIdx / test.questions.length) * 100)
+  const switchDialog = pendingVersion && (
+    <VersionSwitchDialog name={student.name} from={student.version || BASE} to={pendingVersion} pointCount={ownPointCount}
+      busy={versionBusy} onChoose={mode => switchVersion(pendingVersion, mode)} onCancel={() => setPendingVersion(null)} />
+  )
 
   // ── Review render ─────────────────────────────────────────────────────────────
   if (phase === 'review') {
     return (
       <div className="page" style={{ maxWidth: 860, marginLeft: 'auto', marginRight: 'auto' }}>
         {error && <div className="alert alert-error">{error}</div>}
+        {switchDialog}
+        {versionNotice && <div className="alert alert-warning" style={{ fontSize: 13 }}>{versionNotice}</div>}
 
         <div style={{ background: '#e0e3ea', borderRadius: 6, height: 6, marginBottom: 20 }}>
           <div style={{ background: '#1e3a5f', borderRadius: 6, height: 6, width: '100%' }} />
@@ -364,7 +427,7 @@ export default function InhalerGrade() {
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 20 }}>
           <h1 style={{ margin: 0 }}>{student.name}</h1>
           <RouteBadge route={student.route} />
-          <VersionPicker test={test} value={student.version} onChange={switchVersion} disabled={versionBusy} />
+          <VersionPicker test={fullTest} value={student.version} onChange={v => setPendingVersion(v)} disabled={versionBusy} />
         </div>
 
         <div className="grade-main" style={{ maxWidth: 640 }}>
@@ -505,6 +568,7 @@ export default function InhalerGrade() {
   return (
     <div className="page" style={{ maxWidth: 1040, marginLeft: 'auto', marginRight: 'auto' }}>
       {error && <div className="alert alert-error">{error}</div>}
+      {switchDialog}
 
       <div style={{ background: '#e0e3ea', borderRadius: 6, height: 6, marginBottom: 20 }}>
         <div style={{
@@ -521,7 +585,7 @@ export default function InhalerGrade() {
           <div className="grade-student-name">{student.name}</div>
           <div style={{ marginBottom: 16, display: 'flex', gap: 8, alignItems: 'center' }}>
             <RouteBadge route={student.route} />
-          <VersionPicker test={test} value={student.version} onChange={switchVersion} disabled={versionBusy} />
+          <VersionPicker test={fullTest} value={student.version} onChange={v => setPendingVersion(v)} disabled={versionBusy} />
             <span className="grade-progress">
               Vraag {qIdx + 1} van {test.questions.length}
             </span>

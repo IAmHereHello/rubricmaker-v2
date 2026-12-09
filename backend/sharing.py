@@ -495,6 +495,7 @@ def diff_rubric(db: DBSession, test: Test, rubric):
                  _normering_of(rubric.get("grading_method"), rubric.get("grade_config"))):
         items.append({
             "id": "normering", "kind": "normering", "default": True,
+            "label": "Versie A" if len(set(V.test_versions(test)) | set(rubric.get("versions") or [V.BASE])) > 1 else None,
             "old": _normering_of(test.grading_method, test.grade_config),
             "new": _normering_of(rubric.get("grading_method"), rubric.get("grade_config")),
         })
@@ -512,7 +513,7 @@ def diff_rubric(db: DBSession, test: Test, rubric):
                 continue
             if old is None or not _same(old, new):
                 items.append({"id": f"normering:{v}", "kind": "normering", "version": v, "default": True,
-                              "old": old, "new": new})
+                              "label": f"Versie {v}", "old": old, "new": new})
 
     if is_opdracht(test.grading_method):
         local_sections = _sections_of(test.grade_config)
