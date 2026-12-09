@@ -289,6 +289,7 @@ function CompareDetail({ shareId }) {
   const [families, setFamilies] = useState([])
   const [error, setError] = useState('')
   const [exporting, setExporting] = useState(false)
+  const [merged, setMerged] = useState(false)   // "Versies samenvoegen": V1A and V1B as one column
   const reportRef = useRef(null)
 
   function load() {
@@ -317,6 +318,28 @@ function CompareDetail({ shareId }) {
   const isOpdracht = data.kind === 'opdracht'
   const items = isOpdracht ? data.criteria : data.questions
   const comparable = items.filter(q => q.comparable)
+  const versioned = !isOpdracht && (data.versions || []).length > 1
+  // Per vraag columns: per versie apart (V1A, V1B ...) or merged per vraagnummer
+  const mergedCols = versioned && merged
+    ? [...new Set(comparable.map(q => q.number))].sort((a, b) => a - b).map(n => {
+        const qs = comparable.filter(q => q.number === n)
+        return { key: `n${n}`, label: `V${n}`, keys: qs.map(q => q.key), qs }
+      })
+    : null
+  const questionCols = mergedCols
+    ? mergedCols.map(c => ({ key: c.key, label: c.label, title: c.qs.map(q => `${q.label}: ${q.description} (max ${q.max_score})`).join('\n') }))
+    : comparable.map(q => ({ key: q.key, label: q.label, title: `${q.description} (max ${q.max_score})` }))
+  const questionValue = (r, k) => {
+    if (!mergedCols) return r.questions[k]
+    const col = mergedCols.find(c => c.key === k)
+    let scored = 0, max = 0
+    for (const key of col.keys) {
+      const [sc, mx] = (r.question_sums || {})[key] || [0, 0]
+      scored += sc
+      max += mx
+    }
+    return max ? Math.round(scored / max * 100) : null
+  }
 
   return (
     <div className="page">
@@ -338,6 +361,12 @@ function CompareDetail({ shareId }) {
             {ROUTES.map(r => <option key={r} value={r}>{r}</option>)}
           </select>
         </label>
+        {versioned && (
+          <label className="gap-8" style={{ cursor: 'pointer' }} data-merge-versions>
+            <input type="checkbox" checked={merged} onChange={e => setMerged(e.target.checked)} />
+            Versies samenvoegen <span className="text-muted">(V1A, V1B ... samen)</span>
+          </label>
+        )}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
           <span style={{ fontWeight: 600 }}>Docenten:</span>
           {data.participants.map(p => {
@@ -401,9 +430,9 @@ function CompareDetail({ shareId }) {
             <PyramidChart rows={rows} levels={data.pyramid} />
             <PctTable
               title="Per vraag (% van de punten)"
-              columns={comparable.map(q => ({ key: q.key, label: q.label, title: `${q.description} (max ${q.max_score})` }))}
+              columns={questionCols}
               rows={rows}
-              valueOf={(r, k) => r.questions[k]}
+              valueOf={questionValue}
             />
             <div className="card" style={{ fontSize: 13 }}>
               <h3 style={{ fontSize: 15, marginBottom: 6 }}>Vragen</h3>

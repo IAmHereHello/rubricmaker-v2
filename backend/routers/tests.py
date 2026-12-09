@@ -1,3 +1,6 @@
+import copy
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, joinedload
 from typing import List
@@ -26,6 +29,7 @@ def _serialize_test(t: Test) -> dict:
         "share_id": t.share_id,
         "levels": t.levels,
         "versions": V.test_versions(t),
+        "version_grading": t.version_grading or {},
         "questions": sorted(
             [
                 {
@@ -40,11 +44,11 @@ def _serialize_test(t: Test) -> dict:
                     "pyramid_level": q.pyramid_level,
                     "learning_goal": q.learning_goal,
                     "learning_goal_threshold": q.learning_goal_threshold,
-                    "versions": q.versions or {},
+                    "version": V.qversion(q),
                 }
                 for q in t.questions
             ],
-            key=lambda x: x["order"],
+            key=lambda x: (V.LETTERS.index(x["version"]), x["order"], x["id"]),
         ),
     }
 
@@ -82,6 +86,19 @@ def update_test(id: int, test: TestUpdate, db: Session = Depends(get_db)):
     if not obj:
         raise HTTPException(404, "Toets niet gevonden")
     fields = test.model_fields_set
+    version = test.version if "version" in fields else None
+    if version and version != V.BASE:
+        # Normering of another versie (B, C ...)
+        if version not in V.test_versions(obj):
+            raise HTTPException(400, "Deze versie bestaat niet.")
+        grading = dict(obj.version_grading or {})
+        method, config = V.grading_of(obj, version)
+        grading[version] = {
+            "grading_method": test.grading_method if "grading_method" in fields else method,
+            "grade_config": test.grade_config if "grade_config" in fields else config,
+        }
+        obj.version_grading = grading
+        fields = fields - {"grading_method", "grade_config", "version"}
     if "name" in fields and test.name is not None:
         obj.name = test.name
     if "grading_method" in fields:
@@ -101,10 +118,12 @@ def update_test(id: int, test: TestUpdate, db: Session = Depends(get_db)):
 class RegradePreview(BaseModel):
     grading_method: Optional[str] = None
     grade_config: Optional[dict] = None
+    version: Optional[str] = None
 
 
 class RegradeApply(BaseModel):
     include_manual: bool = False
+    version: Optional[str] = None
 
 
 @router.post("/{id}/regrade-preview")
@@ -113,7 +132,7 @@ def regrade_preview(id: int, body: RegradePreview, db: Session = Depends(get_db)
     obj = db.query(Test).filter(Test.id == id).first()
     if not obj:
         raise HTTPException(404, "Toets niet gevonden")
-    changes, unchanged = regrade.grade_changes(db, obj, body.grading_method, body.grade_config)
+    changes, unchanged = regrade.grade_changes(db, obj, body.grading_method, body.grade_config, body.version)
     return {"changes": regrade.public(changes), "unchanged": unchanged}
 
 
@@ -123,7 +142,7 @@ def regrade_apply(id: int, body: RegradeApply, db: Session = Depends(get_db)):
     obj = db.query(Test).filter(Test.id == id).first()
     if not obj:
         raise HTTPException(404, "Toets niet gevonden")
-    return {"changed": regrade.apply_changes(db, obj, body.include_manual)}
+    return {"changed": regrade.apply_changes(db, obj, body.include_manual, body.version)}
 
 
 class VersionAdd(BaseModel):
@@ -132,7 +151,8 @@ class VersionAdd(BaseModel):
 
 @router.post("/{id}/versions")
 def add_version(id: int, body: VersionAdd, db: Session = Depends(get_db)):
-    """Add the next versie (B, C ...): a copy of `copy_from`, to be adjusted."""
+    """Add the next versie (B, C ...): a copy of the vragen and normering of `copy_from`,
+    after which it is a toets of its own."""
     obj = db.query(Test).filter(Test.id == id).first()
     if not obj:
         raise HTTPException(404, "Toets niet gevonden")
@@ -142,10 +162,11 @@ def add_version(id: int, body: VersionAdd, db: Session = Depends(get_db)):
         raise HTTPException(400, f"Een toets kan maximaal {len(V.LETTERS)} versies hebben.")
     new = free[0]
     source = body.copy_from if body.copy_from in current else current[-1]
-    for q in obj.questions:
-        data = V.base_fields(q)
-        data.update(V.version_data(q, source))
-        q.versions = {**(q.versions or {}), new: data}
+    for q in V.questions_of(obj, source):
+        db.add(V.copy_question(q, obj.id, new, share_key=uuid.uuid4().hex if obj.share_id else None))
+    method, config = V.grading_of(obj, source)
+    obj.version_grading = {**(obj.version_grading or {}),
+                           new: {"grading_method": method, "grade_config": copy.deepcopy(config)}}
     obj.versions = sorted(current + [new], key=V.LETTERS.index)
     db.commit()
     db.refresh(obj)
@@ -165,7 +186,7 @@ def version_usage(id: int, version: str, db: Session = Depends(get_db)):
 
 @router.delete("/{id}/versions/{version}")
 def delete_version(id: int, version: str, db: Session = Depends(get_db)):
-    """Remove a versie. Students who made it lose their points and result for this toets."""
+    """Remove a versie with its vragen. Students who made it lose their points and result."""
     obj = db.query(Test).filter(Test.id == id).first()
     if not obj:
         raise HTTPException(404, "Toets niet gevonden")
@@ -180,11 +201,14 @@ def delete_version(id: int, version: str, db: Session = Depends(get_db)):
         db.query(StudentGrade).filter(StudentGrade.session_id == session_id, StudentGrade.student_id == student_id).delete()
         db.query(SessionStudentVersion).filter(SessionStudentVersion.session_id == session_id,
                                                SessionStudentVersion.student_id == student_id).delete()
-    for q in obj.questions:
-        if q.versions and version in q.versions:
-            q.versions = {k: v for k, v in q.versions.items() if k != version} or None
+    for q in V.questions_of(obj, version):
+        db.delete(q)
+    for s in obj.sessions:
+        if s.versions and version in s.versions:
+            s.versions = [v for v in s.versions if v != version] or None
     rest = [v for v in current if v != version]
     obj.versions = rest if len(rest) > 1 else None
+    obj.version_grading = {k: v for k, v in (obj.version_grading or {}).items() if k != version} or None
     db.commit()
     db.refresh(obj)
     return {"test": _serialize_test(obj), "removed_students": len(pairs)}

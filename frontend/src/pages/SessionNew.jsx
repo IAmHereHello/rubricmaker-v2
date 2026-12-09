@@ -10,6 +10,7 @@ export default function SessionNew() {
   const [testId, setTestId] = useState('')
   const [className, setClassName] = useState('')
   const [gradingMode, setGradingMode] = useState('horizontal')
+  const [ticked, setTicked] = useState(['A'])   // versies that occur in this nakijkronde
   const [error, setError] = useState('')
   const navigate = useNavigate()
 
@@ -26,6 +27,10 @@ export default function SessionNew() {
   }, [])
 
   const classes = [...new Set(students.map(s => s.class_name))].sort()
+  const chosenTest = tests.find(t => String(t.id) === testId)
+  const testVersionList = (chosenTest?.versions || []).length > 1 ? chosenTest.versions : null
+  useEffect(() => { setTicked(['A']) }, [testId])
+  const toggleVersion = v => setTicked(t => t.includes(v) ? t.filter(x => x !== v) : [...t, v].sort())
 
   useEffect(() => {
     if (classes.length && !className) setClassName(classes[0])
@@ -59,7 +64,11 @@ export default function SessionNew() {
   async function start() {
     if (!testId || !className) { setError('Selecteer een toets en een klas.'); return }
     try {
-      const session = await api.createSession({ test_id: parseInt(testId), class_name: className, grading_mode: gradingMode })
+      if (testVersionList && ticked.length === 0) { setError('Vink minimaal één versie aan.'); return }
+      const session = await api.createSession({
+        test_id: parseInt(testId), class_name: className, grading_mode: gradingMode,
+        ...(testVersionList ? { versions: ticked } : {}),
+      })
       navigate(`/sessions/${session.id}/grade`)
     } catch { setError('Sessie starten mislukt.') }
   }
@@ -184,6 +193,23 @@ export default function SessionNew() {
             <option value="vertical">Per leerling (A1, A2, A3, B1, B2, …)</option>
           </select>
         </div>
+        )}
+        {testVersionList && chosenTest.grading_method !== 'opdracht' && (
+          <div className="field" style={{ marginBottom: 24 }} data-session-versions>
+            <label>Welke versies zijn gemaakt?</label>
+            <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', marginTop: 4 }}>
+              {testVersionList.map(v => (
+                <label key={v} style={{ display: 'flex', gap: 6, alignItems: 'center', fontWeight: 400, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={ticked.includes(v)} onChange={() => toggleVersion(v)} /> Versie {v}
+                </label>
+              ))}
+            </div>
+            <div className="text-muted" style={{ fontSize: 12, marginTop: 4 }}>
+              {ticked.length > 1
+                ? 'Bij elke leerling kies je de versie voordat je de eerste score invoert.'
+                : 'Eén versie: je hoeft per leerling niets te kiezen.'} Inhalers kunnen later elke versie krijgen.
+            </div>
+          </div>
         )}
         <button className="btn btn-primary" onClick={start} disabled={!testId || !className}>
           Nakijksessie starten →

@@ -41,6 +41,9 @@ from .sharing import (
 
 KLAS_FORMAT = "rubricmaker-klas"
 FILE_VERSION = 1
+# A class file with a toets that has versies (vragen of their own per versie). Older apps
+# refuse it with the "nieuwere versie" message; other files stay version 1.
+VERSIONS_FILE_VERSION = 2
 LEVEL_NAMES = {"niet": "Niet", "voldoende": "Voldoende", "goed": "Goed"}
 PART_NAMES = {"groep": "groepsdeel", "individueel": "individuele deel"}
 STATUS_NAMES = {"ingeleverd": "ingeleverd", "niet_ingeleverd": "niet ingeleverd"}
@@ -135,6 +138,7 @@ def class_file(db: DBSession, class_name, session_ids=None):
             "dismissed_inhalers": [skey[i] for i in (se.dismissed_inhalers or []) if i in skey],
             "routes": {s.share_key: overrides.get(s.id, s.route) for s in students},
             "versions": {skey[sid]: v for sid, v in V.session_versions(db, se.id).items() if sid in skey},
+            "session_versions": se.versions or None,
             "scores": [
                 {"student": skey[sc.student_id], "question": qkey[sc.question_id], "points": sc.points,
                  "excluded": bool(sc.excluded), "comment": sc.comment}
@@ -154,7 +158,8 @@ def class_file(db: DBSession, class_name, session_ids=None):
 
     return {
         "format": KLAS_FORMAT,
-        "version": FILE_VERSION,
+        "version": VERSIONS_FILE_VERSION if any(len(r.get("versions") or []) > 1 for r in tests_out.values())
+        else FILE_VERSION,
         "exported_at": _now(),
         "teacher_name": teacher_name(db),
         "installation_id": installation_id(db),
@@ -209,7 +214,7 @@ def read_class_file(data):
         version = int(data.get("version") or 0)
     except (TypeError, ValueError):
         version = 0
-    if version > FILE_VERSION:
+    if version > VERSIONS_FILE_VERSION:
         raise SharingError("Dit bestand is gemaakt met een nieuwere versie van Rubricmaker. "
                            "Start de app opnieuw om bij te werken en probeer het dan nog eens.")
     data = copy.deepcopy(data)
@@ -228,7 +233,11 @@ def read_class_file(data):
             s["route"] = "oranje"
         s["snapshots"] = [y for y in (s.get("snapshots") or []) if isinstance(y, dict) and y.get("school_year")]
     tests = {}
+    legacy = set()
     for r in data.get("tests") or []:
+        if isinstance(r, dict) and len(r.get("versions") or []) > 1 and not any(
+                isinstance(q, dict) and q.get("version") for q in r.get("questions") or []):
+            legacy.add(r.get("share_id"))
         r = validate_rubric(r)
         tests[r["share_id"]] = r
     data["tests_by_id"] = tests
@@ -241,6 +250,15 @@ def read_class_file(data):
         se["routes"] = {k: v for k, v in (se.get("routes") or {}).items() if k in keys and v in ROUTES}
         se["versions"] = {k: v for k, v in (se.get("versions") or {}).items() if k in keys and v in V.LETTERS}
         se["scores"] = [x for x in se.get("scores") or [] if isinstance(x, dict) and x.get("student") in keys]
+        if se["test"] in legacy:
+            # From before versies had vragen of their own: a versie-B student's points were
+            # stored on versie A's vragen; they belong to B's own vragen now.
+            for x in se["scores"]:
+                v = se["versions"].get(x["student"])
+                if v and v != V.BASE and x.get("question"):
+                    x["question"] = f"{x['question']}-{v}"
+        sv = [v for v in (se.get("session_versions") or []) if v in (tests[se["test"]].get("versions") or [])]
+        se["session_versions"] = sv or None
         se["grades"] = [x for x in se.get("grades") or [] if isinstance(x, dict) and x.get("student") in keys
                         and not _empty(x.get("grade"))]
         if se.get("opdracht") is not None and not isinstance(se["opdracht"], dict):
@@ -339,9 +357,8 @@ def _signature(rubric):
         if len(versions) > 1:
             # Only added when there are versies, so older signatures stay the same
             sig["versions"] = versions
-            sig["vq"] = {str(q.get("share_key")): {v: {f: d.get(f) for f in ("max_score", "learning_goal", "learning_goal_threshold")}
-                                                  for v, d in sorted((q.get("versions") or {}).items())}
-                         for q in rubric.get("questions") or []}
+            sig["qv"] = {str(q.get("share_key")): q.get("version") or V.BASE for q in rubric.get("questions") or []}
+            sig["vg"] = rubric.get("version_grading") or {}
     return json.dumps(sig, sort_keys=True)
 
 
@@ -372,7 +389,8 @@ def _create_test(db, rubric, info, inst):
     test = Test(name=info["name"], grading_method=rubric.get("grading_method"),
                 grade_config=copy.deepcopy(rubric.get("grade_config")), share_id=share_id,
                 levels=rubric.get("levels") or None,
-                versions=(rubric.get("versions") if len(rubric.get("versions") or []) > 1 else None))
+                versions=(rubric.get("versions") if len(rubric.get("versions") or []) > 1 else None),
+                version_grading=copy.deepcopy(rubric.get("version_grading")) or None)
     db.add(test)
     db.flush()
     for i, rq in enumerate(rubric["questions"]):
@@ -557,7 +575,9 @@ class Plan:
         if is_opdracht(test.grading_method):
             return self._opdracht_items(se, rubric, local, test)
         qs = {q.share_key: q for q in test.questions if q.share_key}
-        label = {q.share_key: f"Vraag {i + 1}" for i, q in enumerate(sorted(test.questions, key=lambda q: (q.order, q.id)))}
+        versioned = V.has_versions(test)
+        label = {q.share_key: (f"Vraag {i + 1} (versie {v})" if versioned else f"Vraag {i + 1}")
+                 for v in V.test_versions(test) for i, q in enumerate(V.questions_of(test, v))}
         per = {}
         for x in se["scores"]:
             per.setdefault(x["student"], {"scores": [], "grade": None})["scores"].append(x)
@@ -872,6 +892,7 @@ def _create_session(db, plan, se, test, smap, counts):
         student_order=[smap[k].id for k in se.get("student_order") or [] if k in smap],
         dismissed_inhalers=[smap[k].id for k in se.get("dismissed_inhalers") or [] if k in smap],
         share_key=se["key"],
+        versions=se.get("session_versions"),
     )
     for old in db.query(SessionModel).filter(SessionModel.share_key == se["key"]).all():
         old.share_key = None   # an older copy (e.g. of a deleted class) gives up the key
@@ -954,7 +975,7 @@ def _merge_session_meta(local, se, smap, applied_ids):
 def _update_session(db, plan, se, local, test, smap, counts):
     qid = {q.share_key: q.id for q in test.questions if q.share_key}
     questions = [{"key": q.id, "max_score": q.max_score, "routes": q.routes or [], "learning_goal": q.learning_goal,
-                  "learning_goal_threshold": q.learning_goal_threshold, "versions": q.versions or {}}
+                  "learning_goal_threshold": q.learning_goal_threshold, "version": V.qversion(q)}
                  for q in test.questions]
     grades = {g["student"]: g for g in se["grades"]}
     by_student = {}
@@ -967,7 +988,15 @@ def _update_session(db, plan, se, local, test, smap, counts):
         student = smap[fkey]
         applied.append(student.id)
         _set_route(db, local.id, student, se["routes"].get(fkey, student.route))
-        _set_version(db, local.id, student, (se.get("versions") or {}).get(fkey))
+        new_version = (se.get("versions") or {}).get(fkey) or V.BASE
+        if V.session_versions(db, local.id).get(student.id, V.BASE) != new_version:
+            # Another versie: points on the vragen of the old versie no longer apply
+            keep = {q.id for q in V.questions_of(test, new_version)}
+            for sc in db.query(Score).filter(Score.session_id == local.id, Score.student_id == student.id):
+                if sc.question_id not in keep:
+                    db.delete(sc)
+            db.flush()
+        _set_version(db, local.id, student, new_version)
         existing = {sc.question_id: sc for sc in db.query(Score).filter(Score.session_id == local.id,
                                                                         Score.student_id == student.id)}
         changed = False
@@ -1010,8 +1039,8 @@ def _update_session(db, plan, se, local, test, smap, counts):
             route = se["routes"].get(fkey, student.route)
             scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded}
                       for sc in db.query(Score).filter(Score.session_id == local.id, Score.student_id == student.id)}
-            new = compute_grade(route, questions, scores, test.grading_method, test.grade_config, lgrade.stars or 0,
-                                (se.get("versions") or {}).get(fkey))
+            version = (se.get("versions") or {}).get(fkey) or V.BASE
+            new = compute_grade(route, questions, scores, *V.grading_of(test, version), lgrade.stars or 0, version)
             if new and new != lgrade.grade:
                 lgrade.grade = new
                 lgrade.needs_check = True

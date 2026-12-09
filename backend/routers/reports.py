@@ -17,7 +17,6 @@ def _compute_radar(rows, db):
     Skips excluded and ungraded scores. Returns pct=None for axes with no data."""
     domain_totals = {}
     level_totals = {}
-    vl = V.VersionLookup(db)
 
     for score, question in rows:
         if score.excluded or score.points is None:
@@ -27,13 +26,13 @@ def _compute_radar(rows, db):
         if domain not in domain_totals:
             domain_totals[domain] = {"scored": 0, "max": 0}
         domain_totals[domain]["scored"] += score.points
-        domain_totals[domain]["max"] += vl.max(score, question)
+        domain_totals[domain]["max"] += question.max_score
 
         level = question.pyramid_level
         if level not in level_totals:
             level_totals[level] = {"scored": 0, "max": 0}
         level_totals[level]["scored"] += score.points
-        level_totals[level]["max"] += vl.max(score, question)
+        level_totals[level]["max"] += question.max_score
 
     domain_scores = []
     for domain in DOMAINS:
@@ -66,7 +65,8 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "Sessie niet gevonden")
 
     test = db.query(Test).filter(Test.id == session.test_id).first()
-    questions = sorted(test.questions, key=lambda q: q.order)
+    # All vragen of all versies: versie A first, then B ... (each in its own order)
+    questions = [q for v in V.test_versions(test) for q in V.questions_of(test, v)]
 
     order = session.student_order or []
     if order:
@@ -101,7 +101,7 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
             sc = score_map.get(s.id, {}).get(q.id)
             if sc and not sc["excluded"] and sc["points"] is not None:
                 total += sc["points"]
-                max_total += V.max_score(q, versions.get(s.id))
+                max_total += q.max_score
                 count += 1
         class_avgs[str(q.id)] = {
             "avg_points": round(total / count, 1) if count else None,
@@ -129,6 +129,7 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
             "grading_method": test.grading_method,
             "grade_config": test.grade_config,
             "versions": V.test_versions(test),
+            "version_grading": test.version_grading or {},
         },
         "questions": [
             {
@@ -142,7 +143,7 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
                 "learning_goal": q.learning_goal,
                 "learning_goal_threshold": q.learning_goal_threshold,
                 "answer": q.answer or "",
-                "versions": q.versions or {},
+                "version": V.qversion(q),
             }
             for q in questions
         ],
@@ -171,7 +172,6 @@ def student_timeline(student_id: int, db: Session = Depends(get_db)):
     )
 
     sessions_map = {}
-    vl = V.VersionLookup(db)
     for score, question, session, test in rows:
         if score.points is None:
             continue
@@ -190,12 +190,12 @@ def student_timeline(student_id: int, db: Session = Depends(get_db)):
         domain = question.domain or "onbekend"
         d = sessions_map[sid]["by_domain"].setdefault(domain, {"scored": 0, "max": 0})
         d["scored"] += score.points
-        d["max"] += vl.max(score, question)
+        d["max"] += question.max_score
 
         level = question.pyramid_level
         lv = sessions_map[sid]["by_level"].setdefault(level, {"scored": 0, "max": 0})
         lv["scored"] += score.points
-        lv["max"] += vl.max(score, question)
+        lv["max"] += question.max_score
 
     result = []
     for sid, sess in sorted(sessions_map.items(), key=lambda x: x[1]["created_at"]):

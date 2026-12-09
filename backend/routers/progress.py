@@ -25,7 +25,6 @@ def student_progress(student_id: int, db: Session = Depends(get_db)):
 
     domain_pyramid: dict = {}
     sessions_map: dict = {}
-    vl = V.VersionLookup(db)
 
     for score, question, session in rows:
         if score.points is None:
@@ -34,7 +33,7 @@ def student_progress(student_id: int, db: Session = Depends(get_db)):
         key = (question.domain or "onbekend", question.pyramid_level)
         cell = domain_pyramid.setdefault(key, {"scored": 0, "max": 0})
         cell["scored"] += score.points
-        cell["max"] += vl.max(score, question)
+        cell["max"] += question.max_score
 
         sid = session.id
         sess = sessions_map.setdefault(
@@ -49,11 +48,11 @@ def student_progress(student_id: int, db: Session = Depends(get_db)):
             },
         )
         sess["total_scored"] += score.points
-        sess["total_max"] += vl.max(score, question)
+        sess["total_max"] += question.max_score
         dom = question.domain or "onbekend"
         d = sess["domains"].setdefault(dom, {"scored": 0, "max": 0})
         d["scored"] += score.points
-        d["max"] += vl.max(score, question)
+        d["max"] += question.max_score
 
     domain_pyramid_list = [
         {
@@ -143,7 +142,6 @@ def class_progress(class_name: str, route: str, db: Session = Depends(get_db)):
     )
 
     matrix: dict = {sid: {} for sid in student_ids}
-    vl = V.VersionLookup(db)
     key_set: set = set()
 
     for score, question in rows:
@@ -153,7 +151,7 @@ def class_progress(class_name: str, route: str, db: Session = Depends(get_db)):
         key_set.add(key)
         cell = matrix[score.student_id].setdefault(key, {"scored": 0, "max": 0})
         cell["scored"] += score.points
-        cell["max"] += vl.max(score, question)
+        cell["max"] += question.max_score
 
     sorted_keys = sorted(key_set, key=lambda x: (x[0], x[1]))
 

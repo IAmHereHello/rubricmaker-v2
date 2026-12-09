@@ -37,7 +37,6 @@ def _compute_snapshot_data(student_id: int, db: DBSession) -> dict:
     )
 
     heatmap: dict = {}
-    vl = V.VersionLookup(db)
     domain_totals: dict = {}
     level_totals: dict = {}
 
@@ -50,15 +49,15 @@ def _compute_snapshot_data(student_id: int, db: DBSession) -> dict:
             {"domain": domain, "pyramid_level": level, "scored": 0, "max": 0},
         )
         cell["scored"] += score.points
-        cell["max"] += vl.max(score, question)
+        cell["max"] += question.max_score
 
         dt = domain_totals.setdefault(domain, {"scored": 0, "max": 0})
         dt["scored"] += score.points
-        dt["max"] += vl.max(score, question)
+        dt["max"] += question.max_score
 
         lt = level_totals.setdefault(level, {"scored": 0, "max": 0})
         lt["scored"] += score.points
-        lt["max"] += vl.max(score, question)
+        lt["max"] += question.max_score
 
     domain_pyramid = [
         {**c, "percentage": round(c["scored"] / c["max"] * 100) if c["max"] else 0}
@@ -155,7 +154,7 @@ def export_csv(db: DBSession = Depends(get_db)):
             question.order + 1,
             question.domain or "",
             question.pyramid_level,
-            vl.max(score, question),
+            question.max_score,
             score.points if score.points is not None else "",
             score.comment or "",
             vl.of(score.session_id, score.student_id),

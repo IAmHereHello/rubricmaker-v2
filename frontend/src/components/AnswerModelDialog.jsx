@@ -7,7 +7,7 @@ import { routesInUse, toetsQuestions } from './BlankRubric.jsx'
 import { exportRubricsPDF } from '../utils/exportRubric.js'
 import { ROUTES } from '../utils/opdracht.js'
 import { safeFileName } from '../utils/shareFiles.js'
-import { testVersions, hasVersions, vq } from '../utils/versions.js'
+import { testVersions, hasVersions, testQuestions } from '../utils/versions.js'
 
 const ALL = '__all__'
 
@@ -110,7 +110,7 @@ export default function AnswerModelDialog({ testId, onClose }) {
     return () => clearTimeout(timer)
   }, [rendering])
 
-  const missing = test ? shownVersions.reduce((n, v) => n + (test.questions || []).filter(q => !vq(q, v).answer).length, 0) : 0
+  const missing = test ? shownVersions.reduce((n, v) => n + testQuestions(test, v).filter(q => !q.answer).length, 0) : 0
 
   return (
     <div className="modal-backdrop">

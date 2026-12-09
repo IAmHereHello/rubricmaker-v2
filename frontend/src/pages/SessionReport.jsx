@@ -4,7 +4,7 @@ import * as api from '../api.js'
 import BackButton from '../components/BackButton.jsx'
 import RouteBadge from '../components/RouteBadge.jsx'
 import { LEVEL_LABELS } from '../constants.js'
-import { vq, questionsFor } from '../utils/versions.js'
+import { questionsFor, gradingOf } from '../utils/versions.js'
 import { displayCijfer, formatCijfer, gradeLabel, computeGrade, isCijferGrade, learningGoalResults } from '../utils/gradingLogic.js'
 import { exportRubricsPDF, exportRubricsZip } from '../utils/exportRubric.js'
 import StudentRubric from '../components/StudentRubric.jsx'
@@ -205,16 +205,33 @@ function ClassView({ data }) {
 
   const uniqueGoalNames = [...new Set(goalQuestions.map(q => q.learning_goal))]
   const many = manyVersions(data)
+  const [merged, setMerged] = useState(false)   // "Versies samenvoegen": 1A and 1B in one row
 
-  // Average per opgave over the students shown. Versies can differ in max. punten: then
+  // Rows of the table. Each versie has vragen of its own: per versie apart (1A, 2A ... 1B),
+  // or merged per vraagnummer. cellQ(s) = the vraag of student s in this row (or null).
+  const byVersion = Object.fromEntries(allVersions.map(v => [v, questionsFor(data.questions, v)]))
+  const rows = !many
+    ? byVersion.A.map((q, i) => ({ key: q.id, label: `${i + 1}.`, q, cellQ: () => q }))
+    : merged
+    ? Array.from({ length: Math.max(...Object.values(byVersion).map(qs => qs.length)) }, (_, i) => {
+        const q = allVersions.map(v => byVersion[v][i]).find(Boolean)
+        return { key: `n${i}`, label: `${i + 1}.`, q, merged: true, cellQ: st => byVersion[st.version || 'A']?.[i] || null }
+      })
+    : allVersions.flatMap(v => byVersion[v].map((q, i) => ({
+        key: q.id, label: `${i + 1}${v}.`, q, version: v, cellQ: st => ((st.version || 'A') === v ? q : null),
+      })))
+
+  // Average per row over the students shown. Versies can differ in max. punten: then
   // the average is shown as a percentage.
-  function average(q) {
+  function average(row) {
     let total = 0, max = 0, count = 0
     const maxes = new Set()
     for (const s of data.students) {
-      const sc = data.scores[`${s.id}|${q.id}`]
+      const cq = row.cellQ(s)
+      if (!cq) continue
+      const sc = data.scores[`${s.id}|${cq.id}`]
       if (!sc || sc.excluded || sc.points === null || sc.points === undefined) continue
-      const m = vq(q, s.version).max_score
+      const m = cq.max_score
       total += sc.points
       max += m
       count++
@@ -235,6 +252,12 @@ function ClassView({ data }) {
 
   return (
     <div className="card">
+      {many && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, fontSize: 13, cursor: 'pointer' }} data-merge-versions>
+          <input type="checkbox" checked={merged} onChange={e => setMerged(e.target.checked)} />
+          Versies samenvoegen <span className="text-muted">(vraag 1A, 1B ... samen in één rij)</span>
+        </label>
+      )}
       {hasGoals && classAvg !== null && (
         <div style={{ marginBottom: 14, fontSize: 14 }}>
           Klasgemiddelde leerdoelen:{' '}
@@ -262,14 +285,15 @@ function ClassView({ data }) {
             </tr>
           </thead>
           <tbody>
-            {data.questions.map((q, i) => {
+            {rows.map(row => {
+              const q = row.q
               const isGoal = !!q.learning_goal && q.learning_goal_threshold != null
               return (
-                <tr key={q.id}>
+                <tr key={row.key}>
                   <td>
-                    <span style={{ color: '#888', marginRight: 6, fontSize: 12 }}>{i + 1}.</span>
+                    <span style={{ color: '#888', marginRight: 6, fontSize: 12 }}>{row.label}</span>
                     <span style={{ fontWeight: 500 }}><MathText text={q.description} /></span>
-                    {many && <span className="text-muted" style={{ fontSize: 11, marginLeft: 6 }}>(tekst versie A)</span>}
+                    {row.merged && <span className="text-muted" style={{ fontSize: 11, marginLeft: 6 }}>(samengevoegd, tekst versie {q.version || 'A'})</span>}
                     {isGoal && (
                       <span style={{ marginLeft: 6, fontSize: 11, background: '#e8f0fc', color: '#1a6ecc', borderRadius: 3, padding: '1px 4px' }}>
                         <MathText text={q.learning_goal} /> ≥{q.learning_goal_threshold}
@@ -283,8 +307,9 @@ function ClassView({ data }) {
                     )}
                   </td>
                   {data.students.map(s => {
-                    const sq = vq(q, s.version)
-                    const sc = data.scores[`${s.id}|${q.id}`]
+                    const sq = row.cellQ(s)
+                    if (!sq) return <td key={s.id} style={{ ...colStyle, background: '#fafafa' }} />
+                    const sc = data.scores[`${s.id}|${sq.id}`]
                     const sGoal = !!sq.learning_goal && sq.learning_goal_threshold != null
                     const achieved = sGoal && sc && !sc.excluded && sc.points !== null && sc.points >= sq.learning_goal_threshold
                     return (
@@ -295,7 +320,7 @@ function ClassView({ data }) {
                     )
                   })}
                   <td style={{ ...colStyle, background: '#eef2f8', fontWeight: 600 }}>
-                    {average(q)}
+                    {average(row)}
                   </td>
                 </tr>
               )
@@ -358,9 +383,10 @@ function ResultsView({ data, grades, onEdit }) {
       const stars = g?.stars || 0
       let result = null
       if (t.max > 0) {
-        result = g?.grade ?? computeGrade(s, data.questions, scoreMap, data.test.grading_method, data.test.grade_config, stars)
+        const vg = gradingOf(data.test, s.version)   // normering of the student's versie
+        result = g?.grade ?? computeGrade(s, data.questions, scoreMap, vg.grading_method, vg.grade_config, stars)
       }
-      const cijfer = t.max > 0 ? displayCijfer(data.test, t.scored, t.max, isCijferTest ? result : null, stars) : null
+      const cijfer = t.max > 0 ? displayCijfer({ ...data.test, ...gradingOf(data.test, s.version) }, t.scored, t.max, isCijferTest ? result : null, stars) : null
       return { student: s, order: i, ...t, result, cijfer: cijfer != null ? Number(cijfer) : null, stars }
     })
   }, [data, grades, isCijferTest])

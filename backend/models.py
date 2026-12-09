@@ -34,6 +34,7 @@ class Test(Base):
     share_id = Column(String, nullable=True, index=True)  # "family id": copies of the same rubric on colleagues' computers share it
     levels = Column(JSON, nullable=True)  # leerjaar groups, e.g. ["2mhv", "3h"]; null = never set (auto-fill offered), [] = none
     versions = Column(JSON, nullable=True)  # versies, e.g. ["A", "B"]; null = only A (see versions.py)
+    version_grading = Column(JSON, nullable=True)  # normering per versie other than A: {"B": {"grading_method", "grade_config"}}
 
     questions = relationship(
         "Question", back_populates="test", cascade="all, delete-orphan",
@@ -57,7 +58,8 @@ class Question(Base):
     learning_goal = Column(String, nullable=True)             # goal name/label; groups questions under the same goal
     learning_goal_threshold = Column(Integer, nullable=True)  # min points to achieve this learning goal; null = not a goal
     share_key = Column(String, nullable=True)  # stable id of this vraag across shared copies of the rubric
-    versions = Column(JSON, nullable=True)     # other versies: {"B": {description, answer, max_score, learning_goal, learning_goal_threshold}}
+    version = Column(String, nullable=True)    # versie this vraag belongs to ("B", "C" ...); null = versie A
+    versions = Column(JSON, nullable=True)     # legacy (before versies were separate): per-versie overrides, converted by _migrate_db
 
     test = relationship("Test", back_populates="questions")
     scores = relationship("Score", back_populates="question", cascade="all, delete-orphan")
@@ -75,6 +77,7 @@ class Session(Base):
     grading_mode = Column(String, default="horizontal")  # "horizontal" (per question) | "vertical" (per student)
     stack_closed = Column(Boolean, default=False)     # True once the teacher has entered the whole stack (any grading mode)
     share_key = Column(String, nullable=True, index=True)  # stable id across colleagues' copies (Klas overdragen)
+    versions = Column(JSON, nullable=True)  # versies ticked when starting this nakijkronde; null = all versies of the toets
 
     test = relationship("Test", back_populates="sessions")
     scores = relationship("Score", back_populates="session", cascade="all, delete-orphan")

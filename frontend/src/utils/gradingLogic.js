@@ -1,4 +1,41 @@
-import { vq, BASE } from './versions.js'
+import { qVersion, BASE, testVersions, testQuestions, hasVersions } from './versions.js'
+
+// ── Toetsversies while grading ───────────────────────────────────────────────
+// Grading walks over vraag numbers. For a toets with versies, gradingTest() gives a test
+// whose `questions` has one entry per vraag number (the longest versie decides how many)
+// and `versionQuestions` = { A: [...], B: [...] }. qAt(t, i, student) is vraag i+1 of the
+// student's own versie (null when that versie has fewer vragen).
+export function gradingTest(test) {
+  if (!test || !hasVersions(test)) return test
+  const versionQuestions = Object.fromEntries(testVersions(test).map(v => [v, testQuestions(test, v)]))
+  const n = Math.max(0, ...Object.values(versionQuestions).map(qs => qs.length))
+  const slots = Array.from({ length: n }, (_, i) =>
+    Object.values(versionQuestions).map(qs => qs[i]).find(Boolean))
+  return { ...test, questions: slots, versionQuestions }
+}
+
+export function qAt(t, i, student) {
+  if (t?.versionQuestions && student) return (t.versionQuestions[student.version || BASE] || [])[i] || null
+  return t?.questions?.[i] || null
+}
+
+// The vragen of the student's versie (all vragen for a toets without versies).
+export function studentQuestions(t, student) {
+  if (t?.versionQuestions && student) return t.versionQuestions[student.version || BASE] || []
+  return t?.questions || []
+}
+
+// Ids of the vragen at number i (all versies).
+function idsAt(t, i) {
+  if (t?.versionQuestions) return Object.values(t.versionQuestions).map(qs => qs[i]?.id).filter(x => x != null)
+  return t?.questions?.[i] ? [t.questions[i].id] : []
+}
+
+function idsFrom(t, i) {
+  const out = []
+  for (let k = i; k < (t?.questions?.length || 0); k++) out.push(...idsAt(t, k))
+  return out
+}
 
 export function isApplicableForQuestion(student, question) {
   return (question.routes || []).includes(student.route)
@@ -27,7 +64,7 @@ export function withSessionRoutes(students, session) {
 export function routeSwitchEffect(t, student, newRoute, scoreMap) {
   const hide = [], restore = []
   let questionCount = 0
-  for (const q of t.questions) {
+  for (const q of studentQuestions(t, student)) {
     const inNew = (q.routes || []).includes(newRoute)
     if (inNew) questionCount++
     const sc = scoreMap[`${q.id}-${student.id}`]
@@ -50,23 +87,22 @@ export function shouldEnterQ1Mode(sess, t, scoreMap) {
   const order = sess.student_order || []
   if (order.length === 0) return true
   if (t.questions.length > 1) {
-    const hasPostQ1Scores = t.questions
-      .slice(1)
-      .some(q => Object.keys(scoreMap).some(k => k.startsWith(`${q.id}-`)))
+    const hasPostQ1Scores = idsFrom(t, 1)
+      .some(qid => Object.keys(scoreMap).some(k => k.startsWith(`${qid}-`)))
     return !hasPostQ1Scores
   }
-  const q1 = t.questions[0]
-  const allScored = order.every(sid => {
-    const sc = scoreMap[`${q1.id}-${sid}`]
+  const q1ids = idsAt(t, 0)
+  const allScored = order.every(sid => q1ids.some(qid => {
+    const sc = scoreMap[`${qid}-${sid}`]
     return sc && (sc.points !== null || sc.excluded)
-  })
+  }))
   return !allScored
 }
 
 // True when a stack member already has scores beyond question 1.
 export function hasPostQ1Scores(t, scoreMap) {
   if (!t?.questions.length) return false
-  return t.questions.slice(1).some(q => Object.keys(scoreMap).some(k => k.startsWith(`${q.id}-`)))
+  return idsFrom(t, 1).some(qid => Object.keys(scoreMap).some(k => k.startsWith(`${qid}-`)))
 }
 
 // Per vraag, after switching from per leerling with an open stack: the students not yet
@@ -81,10 +117,9 @@ export function needsRestEntry(sess, t, studs, scoreMap) {
 
 export function findResumePosition(t, orderedStudents, scoreMap) {
   for (let qi = 0; qi < t.questions.length; qi++) {
-    const q = t.questions[qi]
-    const applicable = orderedStudents.filter(s => isApplicableForQuestion(s, q))
+    const applicable = orderedStudents.filter(s => { const q = qAt(t, qi, s); return q && isApplicableForQuestion(s, q) })
     for (let si = 0; si < applicable.length; si++) {
-      const key = `${q.id}-${applicable[si].id}`
+      const key = `${qAt(t, qi, applicable[si]).id}-${applicable[si].id}`
       const sc = scoreMap[key]
       if (!sc || (sc.points === null && !sc.excluded)) return [qi, si]
     }
@@ -97,7 +132,7 @@ export function findResumePosition(t, orderedStudents, scoreMap) {
 // Indices (into t.questions) of the questions that apply to this student, in test order.
 export function getApplicableQuestionIndices(t, student) {
   if (!t || !student) return []
-  return t.questions.reduce((acc, q, i) => {
+  return studentQuestions(t, student).reduce((acc, q, i) => {
     if (isApplicableForQuestion(student, q)) acc.push(i)
     return acc
   }, [])
@@ -109,7 +144,7 @@ export function findVerticalResume(t, orderedStudents, scoreMap) {
   for (const student of orderedStudents) {
     const indices = getApplicableQuestionIndices(t, student)
     for (let pos = 0; pos < indices.length; pos++) {
-      if (isMissingScore(scoreMap[`${t.questions[indices[pos]].id}-${student.id}`])) return { studentId: student.id, pos }
+      if (isMissingScore(scoreMap[`${qAt(t, indices[pos], student).id}-${student.id}`])) return { studentId: student.id, pos }
     }
   }
   return null
@@ -126,9 +161,10 @@ export function isMissingScore(sc) {
 // Missing { qIdx, studentId } pairs, in test order and then stack order.
 export function findMissingScores(t, orderedStudents, scoreMap) {
   const missing = []
-  t.questions.forEach((q, qIdx) => {
+  t.questions.forEach((_, qIdx) => {
     for (const s of orderedStudents) {
-      if (isApplicableForQuestion(s, q) && isMissingScore(scoreMap[`${q.id}-${s.id}`])) {
+      const q = qAt(t, qIdx, s)
+      if (q && isApplicableForQuestion(s, q) && isMissingScore(scoreMap[`${q.id}-${s.id}`])) {
         missing.push({ qIdx, studentId: s.id })
       }
     }
@@ -139,8 +175,8 @@ export function findMissingScores(t, orderedStudents, scoreMap) {
 // Scores that still count although the question no longer applies to the student's route.
 export function findStaleScores(t, orderedStudents, scoreMap) {
   const stale = []
-  for (const q of t.questions) {
-    for (const s of orderedStudents) {
+  for (const s of orderedStudents) {
+    for (const q of studentQuestions(t, s)) {
       const sc = scoreMap[`${q.id}-${s.id}`]
       if (sc && !sc.excluded && !isApplicableForQuestion(s, q)) stale.push({ question: q, student: s, score: sc })
     }
@@ -213,10 +249,12 @@ export function displayCijfer(test, scored, max, storedGrade, stars = 0) {
 }
 
 // Result for one student from their scores. scoreMap is keyed `${question.id}-${student.id}`.
-// student.version: the toetsversie (see withSessionRoutes); questions are taken as in that versie.
+// student.version: the toetsversie (see withSessionRoutes); only the vragen of that versie count
+// (pass the vragen of all versies, or of that versie). gradingMethod/gradeConfig: that versie's normering.
 export function computeGrade(student, questions, scoreMap, gradingMethod, gradeConfig, stars = 0) {
   if (!gradingMethod || !gradeConfig) return null
-  const applicable = questions.filter(q => (q.routes || []).includes(student.route)).map(q => vq(q, student.version))
+  const v = student.version || BASE
+  const applicable = questions.filter(q => (q.routes || []).includes(student.route) && qVersion(q) === v)
 
   if (gradingMethod === 'cijfer') {
     let scored = 0, maxPts = 0
@@ -275,8 +313,7 @@ export function computeGrade(student, questions, scoreMap, gradingMethod, gradeC
 export function learningGoalResults(questions, scores, studentId, version) {
   const goals = []
   const byName = {}
-  questions.forEach(q0 => {
-    const q = vq(q0, version)
+  questions.filter(q => qVersion(q) === (version || BASE)).forEach(q => {
     if (!q.learning_goal || q.learning_goal_threshold == null) return
     const sc = scores[`${studentId}|${q.id}`]
     if (sc?.excluded) return

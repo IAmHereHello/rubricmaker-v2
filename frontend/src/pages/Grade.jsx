@@ -3,7 +3,8 @@ import { useParams, Link, useNavigate } from 'react-router-dom'
 import * as api from '../api.js'
 import RoutePicker from '../components/RoutePicker.jsx'
 import VersionPicker from '../components/VersionPicker.jsx'
-import { vq, hasVersions, BASE } from '../utils/versions.js'
+import { hasVersions, sessionVersions, gradingOf, BASE } from '../utils/versions.js'
+import VersionSwitchDialog from '../components/VersionSwitchDialog.jsx'
 import { pyramidLabel } from '../constants.js'
 import MathText from '../components/MathText.jsx'
 import {
@@ -22,6 +23,9 @@ import {
   withSessionRoutes,
   routeSwitchEffect,
   gradeLabel,
+  gradingTest,
+  qAt,
+  studentQuestions,
 } from '../utils/gradingLogic.js'
 
 export default function Grade() {
@@ -52,8 +56,10 @@ export default function Grade() {
   const [fixReturn, setFixReturn] = useState(null)
   // Route switch in the grading screen
   const [routeBusy, setRouteBusy] = useState(false)
-  // Toetsversie: the one picked for the next student typed in (last choice stays selected)
-  const [pickVersion, setPickVersion] = useState(BASE)
+  // Toetsversie of the next student typed in. With more than one versie ticked for this
+  // nakijkronde it must be chosen for every student before the first score (null = not yet).
+  const [pickVersion, setPickVersion] = useState(null)
+  const [pendingSwitch, setPendingSwitch] = useState(null)   // { student, version }: "wil je wisselen?" 
   const versionsRef = useRef({})
   const [routeNotice, setRouteNotice] = useState('')
   // Routes this session keeps from before a route change ({ studentId: route })
@@ -101,7 +107,7 @@ export default function Grade() {
         const sortedStuds = withSessionRoutes(studs, sess).sort((a, b) => a.name.localeCompare(b.name, 'nl'))
 
         setSession(sess)
-        setTest(t)
+        setTest(gradingTest(t))   // per vraag walks vraag numbers over all versies
         setStudents(sortedStuds)
         scoresRef.current = scoreMap
         setScores(scoreMap)
@@ -206,23 +212,25 @@ export default function Grade() {
   const vQIndices = useMemo(() => getApplicableQuestionIndices(test, vStudent), [test, vStudent])
 
   const fixItem = fixQueue ? fixQueue[fixPos] : null
-  // The opgave as in versie A; routes, domein and niveaulaag are the same in every versie
-  const baseQuestion = fixItem
-    ? test?.questions[fixItem.qIdx]
-    : isVertical ? test?.questions[vQIndices[vPos]] : test?.questions[qIdx]
-  // Index of the open question within the whole test (qIdx in horizontal mode)
+  // Index of the open vraag number (qIdx in horizontal mode)
   const curQIdx = fixItem ? fixItem.qIdx : isVertical ? (vQIndices[vPos] ?? 0) : qIdx
+  // Vraag number i applies to student s: their versie has it and it is in their route
+  const appl = (s, i) => { const q = qAt(test, i, s); return !!q && isApplicableForQuestion(s, q) }
 
   const applicableStudents = useMemo(() => {
-    if (!baseQuestion) return []
-    return orderedStudents.filter(s => (baseQuestion.routes || []).includes(s.route))
-  }, [orderedStudents, baseQuestion])
+    if (!test || curQIdx >= (test.questions?.length || 0)) return []
+    return orderedStudents.filter(s => appl(s, curQIdx))
+  }, [orderedStudents, test, curQIdx])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const currentStudent = fixItem
     ? students.find(s => s.id === fixItem.studentId)
     : isVertical ? vStudent : applicableStudents[sIdx]
-  // The opgave as in the current student's versie (text, modelantwoord, max. punten)
-  const currentQuestion = vq(baseQuestion, currentStudent?.version)
+  // The vraag of the current student's own versie
+  const currentQuestion = qAt(test, curQIdx, currentStudent)
+  // Versies ticked for this nakijkronde; the versie to give the next student typed in
+  const ticked = test && session ? sessionVersions(session, test) : [BASE]
+  const mustPick = !!test && hasVersions(test) && ticked.length > 1
+  const effPick = mustPick ? pickVersion : ticked[0]
 
   const scoreKey = (qid, sid) => `${qid}-${sid}`
 
@@ -248,11 +256,11 @@ export default function Grade() {
 
   const q1EnteredList = useMemo(() => {
     if (!q1Mode || !test) return []
-    const q1 = test.questions[0]
     return (session?.student_order || [])
       .map(sid => {
         const stud = students.find(s => s.id === sid)
-        const sc = scores[scoreKey(q1.id, sid)]
+        const q1 = qAt(test, 0, stud)
+        const sc = q1 ? scores[scoreKey(q1.id, sid)] : null
         return stud ? { id: sid, name: stud.name, points: sc?.points ?? null, excluded: sc?.excluded ?? false } : null
       })
       .filter(Boolean)
@@ -279,7 +287,7 @@ export default function Grade() {
         if (!stud) return null
         const idxs = getApplicableQuestionIndices(test, stud)
         const complete = idxs.every(i => {
-          const sc = scores[scoreKey(test.questions[i].id, sid)]
+          const sc = scores[scoreKey(qAt(test, i, stud).id, sid)]
           return sc && (sc.points !== null && sc.points !== undefined)
         })
         return { id: sid, name: stud.name, complete }
@@ -431,9 +439,11 @@ export default function Grade() {
     setShowComment(v => !v)
   }
 
-  async function createExcludedScores(question, allStudents) {
-    const excluded = allStudents.filter(s => !isApplicableForQuestion(s, question))
-    for (const s of excluded) {
+  // Vraag number qi: n.v.t. rows for students whose versie has it outside their route
+  async function createExcludedScores(qi, allStudents) {
+    for (const s of allStudents) {
+      const question = qAt(test, qi, s)
+      if (!question || isApplicableForQuestion(s, question)) continue
       const key = scoreKey(question.id, s.id)
       if (!scoresRef.current[key]) {
         const saved = await api.upsertScore({
@@ -449,7 +459,7 @@ export default function Grade() {
   }
 
   async function createExcludedForStudent(student) {
-    for (const q of test.questions) {
+    for (const q of studentQuestions(test, student)) {
       if (isApplicableForQuestion(student, q)) continue
       const key = scoreKey(q.id, student.id)
       if (!scoresRef.current[key]) {
@@ -512,8 +522,10 @@ export default function Grade() {
     try {
       const fresh = await refreshStudents()
       let student = fresh.find(s => s.id === vSelectedStudent.id) ?? vSelectedStudent
+      if (hasVersions(test) && !effPick) { setError(`Kies eerst de versie van ${student.name}.`); return }
       if (!(await applyPickedVersion(student))) return
-      if (hasVersions(test)) student = { ...student, version: pickVersion === BASE ? undefined : pickVersion }
+      if (hasVersions(test)) student = { ...student, version: effPick === BASE ? undefined : effPick }
+      if (mustPick) setPickVersion(null)
       const newOrder = [...(session.student_order || []), student.id]
       const updated = await api.setSessionOrder(id, { student_order: newOrder })
       setSession(updated)
@@ -540,8 +552,11 @@ export default function Grade() {
   // ── Q1 handlers ──────────────────────────────────────────────────────────────
   async function handleQ1Submit() {
     if (q1Saving || !q1SelectedStudent || !test?.questions[0]) return
+    if (hasVersions(test) && !effPick) { setError(`Kies eerst de versie van ${q1SelectedStudent.name}.`); return }
+    const q1 = qAt(test, 0, { ...q1SelectedStudent, version: effPick || undefined })
+    if (!q1) return
     const points = parseInt(q1ScoreVal, 10)
-    if (isNaN(points) || points < 0 || points > vq(test.questions[0], pickVersion).max_score) return
+    if (isNaN(points) || points < 0 || points > q1.max_score) return
 
     setQ1Saving(true)
     if (!(await applyPickedVersion(q1SelectedStudent))) { setQ1Saving(false); return }
@@ -549,11 +564,12 @@ export default function Grade() {
     const saved = await api.upsertScore({
       session_id: parseInt(id),
       student_id: q1SelectedStudent.id,
-      question_id: test.questions[0].id,
+      question_id: q1.id,
       points,
       excluded: false,
     })
-    putScore(scoreKey(test.questions[0].id, q1SelectedStudent.id), saved)
+    putScore(scoreKey(q1.id, q1SelectedStudent.id), saved)
+    if (mustPick) setPickVersion(null)
 
     const newOrder = [...(session.student_order || []), q1SelectedStudent.id]
     const updated = await api.setSessionOrder(id, { student_order: newOrder })
@@ -572,18 +588,23 @@ export default function Grade() {
 
   async function handleQ1AddToStack() {
     if (q1Saving || !q1SelectedStudent || !test?.questions[0]) return
+    if (hasVersions(test) && !effPick) { setError(`Kies eerst de versie van ${q1SelectedStudent.name}.`); return }
+    const q1 = qAt(test, 0, { ...q1SelectedStudent, version: effPick || undefined })
 
     setQ1Saving(true)
     if (!(await applyPickedVersion(q1SelectedStudent))) { setQ1Saving(false); return }
 
-    const saved = await api.upsertScore({
-      session_id: parseInt(id),
-      student_id: q1SelectedStudent.id,
-      question_id: test.questions[0].id,
-      points: null,
-      excluded: true,
-    })
-    putScore(scoreKey(test.questions[0].id, q1SelectedStudent.id), saved)
+    if (q1) {
+      const saved = await api.upsertScore({
+        session_id: parseInt(id),
+        student_id: q1SelectedStudent.id,
+        question_id: q1.id,
+        points: null,
+        excluded: true,
+      })
+      putScore(scoreKey(q1.id, q1SelectedStudent.id), saved)
+    }
+    if (mustPick) setPickVersion(null)
 
     const newOrder = [...(session.student_order || []), q1SelectedStudent.id]
     const updated = await api.setSessionOrder(id, { student_order: newOrder })
@@ -606,7 +627,7 @@ export default function Grade() {
       .filter(Boolean)
 
     // Ensure excluded Q1 scores exist for any non-applicable students in the stack
-    await createExcludedScores(test.questions[0], ordered)
+    await createExcludedScores(0, ordered)
 
     // The stack is complete: students not entered now are inhalers (also after switching modes)
     const updated = await api.setSessionOrder(id, { student_order: newStudentOrder, stack_closed: true })
@@ -637,17 +658,16 @@ export default function Grade() {
     const skippedIndices = []
 
     while (startQIdx < test.questions.length) {
-      const q = test.questions[startQIdx]
-      const applicable = ordered.filter(s => isApplicableForQuestion(s, q))
+      const applicable = ordered.filter(s => appl(s, startQIdx))
       if (applicable.length > 0) break
       skippedIndices.push(startQIdx)
-      await createExcludedScores(q, ordered)
+      await createExcludedScores(startQIdx, ordered)
       startQIdx++
     }
 
     if (skippedIndices.length > 0) {
       const routeNames = [...new Set(
-        skippedIndices.flatMap(qi => test.questions[qi].routes || [])
+        skippedIndices.flatMap(qi => test.questions[qi]?.routes || [])
       )].join('/')
       setSkipNotice(
         skippedIndices.length === 1
@@ -677,10 +697,11 @@ export default function Grade() {
 
   async function saveQ1EditItem(item) {
     if (!test?.questions[0]) return
-    const q1 = test.questions[0]
-    const pts = parseInt(q1EditScoreVal, 10)
     const stud = students.find(s => s.id === item.id)
-    if (!isNaN(pts) && pts >= 0 && pts <= vq(q1, stud?.version).max_score) {
+    const q1 = qAt(test, 0, stud)
+    if (!q1) { setQ1EditingItemId(null); return }
+    const pts = parseInt(q1EditScoreVal, 10)
+    if (!isNaN(pts) && pts >= 0 && pts <= q1.max_score) {
       const saved = await api.upsertScore({
         session_id: parseInt(id),
         student_id: item.id,
@@ -709,11 +730,11 @@ export default function Grade() {
     } else if (qIdx > 0) {
       let prevQIdx = qIdx - 1
       while (prevQIdx > 0) {
-        const applicable = orderedStudents.filter(s => isApplicableForQuestion(s, test.questions[prevQIdx]))
+        const applicable = orderedStudents.filter(s => appl(s, prevQIdx))
         if (applicable.length > 0) break
         prevQIdx--
       }
-      const prevApplicable = orderedStudents.filter(s => isApplicableForQuestion(s, test.questions[prevQIdx]))
+      const prevApplicable = orderedStudents.filter(s => appl(s, prevQIdx))
       setQIdx(prevQIdx)
       setSIdx(Math.max(0, prevApplicable.length - 1))
     }
@@ -756,7 +777,7 @@ export default function Grade() {
 
   // Per vraag: leave question `fromIdx` and open the next question that has students.
   async function advanceFrom(fromIdx, orderedStudents) {
-    await createExcludedScores(test.questions[fromIdx], orderedStudents)
+    await createExcludedScores(fromIdx, orderedStudents)
 
     let nextQIdx = fromIdx + 1
     const skippedIndices = []
@@ -765,17 +786,16 @@ export default function Grade() {
     // Create excluded-score rows for those questions (same pattern as non-applicable
     // students on regular questions) and collect their indices for the notice.
     while (nextQIdx < test.questions.length) {
-      const q = test.questions[nextQIdx]
-      const applicable = orderedStudents.filter(s => isApplicableForQuestion(s, q))
+      const applicable = orderedStudents.filter(s => appl(s, nextQIdx))
       if (applicable.length > 0) break
       skippedIndices.push(nextQIdx)
-      await createExcludedScores(q, orderedStudents)
+      await createExcludedScores(nextQIdx, orderedStudents)
       nextQIdx++
     }
 
     if (skippedIndices.length > 0) {
       const routeNames = [...new Set(
-        skippedIndices.flatMap(qi => test.questions[qi].routes || [])
+        skippedIndices.flatMap(qi => test.questions[qi]?.routes || [])
       )].join('/')
       setSkipNotice(
         skippedIndices.length === 1
@@ -793,49 +813,57 @@ export default function Grade() {
   }
 
   // ── Versie switch ────────────────────────────────────────────────────────────
-  // Store a student's toetsversie. Points stay per opgave (capped at the new max.); a
-  // stored result is calculated again. Returns false when it failed.
-  async function setStudentVersion(student, version, { notice = true } = {}) {
-    const res = await api.switchStudentVersion(id, student.id, version)
+  // Store a student's toetsversie. points: 'move' (punten overnemen per vraagnummer, capped)
+  // or 'wipe' (punten wissen). A stored result is calculated again. Throws when it failed.
+  async function setStudentVersion(student, version, { notice = true, points = 'move' } = {}) {
+    const res = await api.switchStudentVersion(id, student.id, version, points)
     versionsRef.current = res.student_versions || {}
-    setSession(s => ({ ...s, student_versions: res.student_versions || {} }))
+    setSession(s => ({ ...s, student_versions: res.student_versions || {}, version_chosen: res.version_chosen || s.version_chosen }))
     const nextVersion = version === BASE ? undefined : version
-    setStudents(studs => studs.map(s => (s.id === student.id ? { ...s, version: nextVersion } : s)))
-    if (res.capped?.length) {
+    const switched = { ...student, version: nextVersion }
+    const studs = students.map(s => (s.id === student.id ? switched : s))
+    // Scores first: the score input fills itself when the student's versie changes
+    if (res.moved || res.dropped || res.wiped || res.capped?.length) {
       const sc = await api.getSessionScores(id)
       const map = {}
       for (const x of sc) map[`${x.question_id}-${x.student_id}`] = x
       scoresRef.current = map
       setScores(map)
     }
+    setStudents(studs)
     if (notice) {
       const parts = []
+      const from = student.version || BASE
+      if (points === 'wipe' && res.wiped) parts.push(`De punten van versie ${from} zijn gewist.`)
       if (res.capped?.length) {
-        const nr = qid => test.questions.findIndex(q => q.id === qid) + 1
+        const nr = qid => studentQuestions(test, switched).findIndex(q => q.id === qid) + 1
         parts.push(`Afgekapt op de max. punten van versie ${version}: ${res.capped.map(c => `vraag ${nr(c.question_id)} (${c.old} → ${c.new})`).join(', ')}.`)
       }
+      if (res.dropped) parts.push(`${res.dropped === 1 ? '1 score viel' : `${res.dropped} scores vielen`} weg: die vraag bestaat niet in versie ${version}.`)
       const g = res.grade_change
       if (g) {
-        parts.push(g.old !== g.new
+        parts.push(g.removed
+          ? `De beoordeling (${gradeLabel(g.old)}) is verwijderd en wordt opnieuw bepaald.`
+          : g.old !== g.new
           ? `De beoordeling is opnieuw berekend: ${gradeLabel(g.old)} → ${gradeLabel(g.new)}.`
           : g.is_manual && g.auto && g.auto !== g.old
           ? `De handmatige beoordeling (${gradeLabel(g.old)}) is bewaard; met versie ${version} zou het ${gradeLabel(g.auto)} zijn.`
           : `De beoordeling is opnieuw berekend en blijft ${gradeLabel(g.new)}.`)
+        if (!g.removed) parts.push(`${student.name} staat op "te controleren".`)
       }
-      if (parts.length) {
-        if (g) parts.push(`${student.name} staat op "te controleren".`)
-        setRouteNotice(`${student.name} heeft nu versie ${version}. ${parts.join(' ')}`)
-      }
+      setRouteNotice(`${student.name} heeft nu versie ${version} (was ${from}). ${parts.join(' ')}`.trim())
     }
-    return res
+    return { res, switched, studs }
   }
 
   // Q1 / per leerling: give the student the versie picked before entering them.
   async function applyPickedVersion(student) {
     if (!hasVersions(test)) return true
-    if ((student.version || BASE) === pickVersion) return true
+    const v = effPick || BASE
+    const chosen = (session?.version_chosen || []).includes(student.id)
+    if ((student.version || BASE) === v && chosen) return true
     try {
-      await setStudentVersion(student, pickVersion, { notice: false })
+      await setStudentVersion(student, v, { notice: false, points: 'wipe' })
       return true
     } catch {
       setError('Versie opslaan mislukt.')
@@ -843,19 +871,29 @@ export default function Grade() {
     }
   }
 
-  async function handleVersionSwitch(student, version) {
+  // Versie buttons in the grading screen: the versie was chosen already, so ask first.
+  function handleVersionSwitch(student, version) {
     if (routeBusy || (student.version || BASE) === version) return
+    setPendingSwitch({ student, version })
+  }
+
+  async function confirmVersionSwitch(points) {
+    const { student, version } = pendingSwitch
     setRouteBusy(true)
     setError('')
     try {
       const inStack = !q1Mode && (session.student_order || []).includes(student.id)
       if (inStack) await persistScore()
-      await setStudentVersion(student, version)
-      setPickVersion(version)
+      const { switched, studs } = await setStudentVersion(student, version, { points })
+      if (inStack) {
+        await createExcludedForStudent(switched)
+        await repositionAfterSwitch(switched, studs)
+      }
     } catch {
       setError('Versie wijzigen mislukt.')
     } finally {
       setRouteBusy(false)
+      setPendingSwitch(null)
     }
   }
 
@@ -931,7 +969,7 @@ export default function Grade() {
   async function repositionAfterSwitch(student, studs) {
     const order = session.student_order || []
     const stack = getOrderedStudents(session, studs)
-    const missingFor = qi => isMissingScore(scoresRef.current[scoreKey(test.questions[qi].id, student.id)])
+    const missingFor = qi => isMissingScore(scoresRef.current[scoreKey(qAt(test, qi, student).id, student.id)])
     const indices = getApplicableQuestionIndices(test, student)
 
     if (isVertical && !fixQueue) {
@@ -971,13 +1009,12 @@ export default function Grade() {
     if (fixReturn) {
       ret = fixReturn
     } else {
-      const q = test.questions[baseQIdx]
       let studentId = null
-      if (isApplicableForQuestion(student, q)) {
+      if (appl(student, baseQIdx)) {
         studentId = student.id
       } else {
         const after = order.slice(order.indexOf(student.id) + 1)
-        const next = after.map(sid => studs.find(s => s.id === sid)).find(s => s && isApplicableForQuestion(s, q))
+        const next = after.map(sid => studs.find(s => s.id === sid)).find(s => s && appl(s, baseQIdx))
         studentId = next ? next.id : null
       }
       ret = { qIdx: baseQIdx, studentId }
@@ -998,8 +1035,7 @@ export default function Grade() {
   // Per vraag: continue at question ret.qIdx with student ret.studentId (or the next question).
   async function resumeAt(ret, studs) {
     const stack = getOrderedStudents(session, studs)
-    const q = test.questions[ret.qIdx]
-    const applicable = stack.filter(s => isApplicableForQuestion(s, q))
+    const applicable = stack.filter(s => appl(s, ret.qIdx))
     const pos = ret.studentId != null ? applicable.findIndex(s => s.id === ret.studentId) : -1
     if (pos >= 0) {
       setQIdx(ret.qIdx)
@@ -1012,12 +1048,12 @@ export default function Grade() {
   // ── Previous scores for sidebar ──────────────────────────────────────────────
   const prevScores = useMemo(() => {
     if (!currentStudent || !test) return []
-    return test.questions.slice(0, curQIdx).map((q, i) => {
+    return studentQuestions(test, currentStudent).slice(0, curQIdx).map((q, i) => {
       const sc = scores[scoreKey(q.id, currentStudent.id)]
       return {
         nr: i + 1,
         domain: q.domain,
-        max_score: vq(q, currentStudent.version).max_score,
+        max_score: q.max_score,
         points: sc?.excluded
           ? 'n.v.t.'
           : sc?.points !== null && sc?.points !== undefined
@@ -1091,9 +1127,13 @@ export default function Grade() {
                     ({enteredCount} van {students.length} ingevoerd)
                   </span>
                 </span>
-                <span style={{ marginLeft: 'auto' }}>
-                  <VersionPicker test={test} value={pickVersion} onChange={setPickVersion} disabled={vBusy} />
-                </span>
+                {mustPick && (
+                  <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {!pickVersion && <span style={{ fontSize: 12, color: '#5b21b6', fontWeight: 400 }}>Kies de versie</span>}
+                    <VersionPicker test={test} versions={ticked} value={pickVersion} onChange={setPickVersion} disabled={vBusy}
+                                   title="Versie van de leerling die je intypt" />
+                  </span>
+                )}
               </div>
               <input
                 ref={vNameRef}
@@ -1178,7 +1218,7 @@ export default function Grade() {
               ))}
             </div>
             {test.grading_method && test.grade_config && (
-              <NormeringCard gradeConfig={test.grade_config} gradingMethod={test.grading_method} />
+              <NormeringCard {...normeringOf(test, currentStudent)} />
             )}
           </div>
         </div>
@@ -1188,7 +1228,7 @@ export default function Grade() {
 
   // ── Q1 type-select render ────────────────────────────────────────────────────
   if (q1Mode) {
-    const q1 = vq(test.questions[0], pickVersion)
+    const q1 = qAt(test, 0, { version: effPick || undefined }) || test.questions[0]
     const enteredCount = session?.student_order?.length || 0
     const q1ApplicableStudents = students.filter(s => (q1.routes || []).includes(s.route))
     const q1TotalApplicable = q1ApplicableStudents.length
@@ -1225,7 +1265,7 @@ export default function Grade() {
             <div className="grade-question-box">
               <div className="grade-question-label">
                 Vraag 1 · {q1.domain} · {pyramidLabel(q1.pyramid_level)} · max {q1.max_score} pt
-                {hasVersions(test) && <span className="version-badge" style={{ marginLeft: 8 }}>Versie {pickVersion}</span>}
+                {hasVersions(test) && <span className="version-badge" style={{ marginLeft: 8 }}>Versie {effPick || "?"}</span>}
               </div>
               <div className="grade-question-desc"><MathText text={q1.description} /></div>
               {q1.answer && (
@@ -1245,10 +1285,7 @@ export default function Grade() {
                     ({q1EnteredApplicable} van {q1TotalApplicable} ingevoerd)
                   </span>
                 </span>
-                <span style={{ marginLeft: 'auto' }}>
-                  <VersionPicker test={test} value={pickVersion} onChange={setPickVersion} disabled={q1Saving}
-                                 title="Versie van de volgende leerling die je intypt" />
-                </span>
+
               </div>
               <input
                 ref={q1NameRef}
@@ -1283,7 +1320,19 @@ export default function Grade() {
                     onSwitch={r => handleRouteSwitch(q1SelectedStudent, r)}
                     busy={routeBusy}
                   />
-                  {q1IsApplicable ? (
+                  {mustPick && (
+                    <VersionPicker test={test} versions={ticked} value={pickVersion} onChange={v => { setPickVersion(v); setTimeout(() => q1ScoreRef.current?.focus(), 0) }}
+                                   disabled={q1Saving} title={`Welke versie heeft ${q1SelectedStudent.name} gemaakt?`} />
+                  )}
+                  {mustPick && !pickVersion ? (
+                    <>
+                      <span style={{ color: '#5b21b6', fontSize: 14 }} data-pick-version-hint>Kies eerst de versie.</span>
+                      <button className="btn btn-secondary btn-sm" title="Niet in de stapel: wordt inhaler, geen versie nodig"
+                              onClick={() => { setSkipNotice(`${q1SelectedStudent.name} is niet ingevoerd en wordt inhaler (geen versie nodig).`); setQ1Name(''); setQ1ScoreVal('') }}>
+                        Inhaler
+                      </button>
+                    </>
+                  ) : q1IsApplicable ? (
                     <>
                       <input
                         ref={q1ScoreRef}
@@ -1340,7 +1389,7 @@ export default function Grade() {
                           <input
                             type="number"
                             min={0}
-                            max={vq(test.questions[0], students.find(s => s.id === item.id)?.version)?.max_score}
+                            max={qAt(test, 0, students.find(s => s.id === item.id))?.max_score}
                             value={q1EditScoreVal}
                             onChange={e => setQ1EditScoreVal(e.target.value)}
                             style={{ width: 50, fontSize: 12, padding: '1px 4px' }}
@@ -1416,7 +1465,7 @@ export default function Grade() {
               ))}
             </div>
             {test.grading_method && test.grade_config && (
-              <NormeringCard gradeConfig={test.grade_config} gradingMethod={test.grading_method} />
+              <NormeringCard {...normeringOf(test, currentStudent)} />
             )}
           </div>
         </div>
@@ -1474,6 +1523,11 @@ export default function Grade() {
             />
             <VersionPicker test={test} value={currentStudent.version} onChange={v => handleVersionSwitch(currentStudent, v)}
                            disabled={routeBusy || saving} />
+            {pendingSwitch && (
+              <VersionSwitchDialog name={pendingSwitch.student.name} from={pendingSwitch.student.version || BASE} to={pendingSwitch.version}
+                pointCount={Object.values(scores).filter(x => x.student_id === pendingSwitch.student.id && x.points !== null && x.points !== undefined && !x.excluded).length}
+                busy={routeBusy} onChoose={confirmVersionSwitch} onCancel={() => setPendingSwitch(null)} />
+            )}
             {!fixQueue && !hasPoints(currentStudent) && inputVal === '' && (
               <InhalerButton name={currentStudent.name} onConfirm={() => handleMakeInhaler(currentStudent)} />
             )}
@@ -1644,7 +1698,7 @@ export default function Grade() {
             })}
           </div>
           {test.grading_method && test.grade_config && (
-            <NormeringCard gradeConfig={test.grade_config} gradingMethod={test.grading_method} />
+            <NormeringCard {...normeringOf(test, currentStudent)} />
           )}
         </div>
       </div>
@@ -1715,6 +1769,12 @@ function ModeSwitch({ mode, onSwitch, busy }) {
 
 const ROUTE_ORDER = ['oranje', 'geel', 'blauw']
 const GRADE_COLORS = { expert: '#2e7d32', beheerst: '#1a6ecc', in_ontwikkeling: '#c07000' }
+
+// Normering of a student's versie (versie A when no student is open)
+function normeringOf(test, student) {
+  const g = gradingOf(test, student?.version)
+  return { gradeConfig: g.grade_config, gradingMethod: g.grading_method }
+}
 
 function NormeringCard({ gradeConfig, gradingMethod }) {
   if (gradingMethod === 'cijfer') {
