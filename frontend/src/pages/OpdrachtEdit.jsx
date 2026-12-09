@@ -297,12 +297,16 @@ export default function OpdrachtEdit({ initialTest }) {
     setSaving(true)
     try {
       const updated = await api.updateTest(test.id, { name: name.trim(), grading_method: 'opdracht', grade_config: gradeConfig })
+      // Only a real change counts (asks to share, marks "Gedeeld, bewerkt")
+      const realChange = updated.name !== test.name || JSON.stringify(updated.grade_config) !== JSON.stringify(test.grade_config)
       setTest(t => ({ ...t, ...updated }))
       setSections(clone(updated.grade_config?.opdracht?.sections || []))
       setDirty(false)
       setSaved(true)
-      setSaveCount(n => n + 1)
-      markUnshared(updated)
+      if (realChange) {
+        setSaveCount(n => n + 1)
+        markUnshared(updated)
+      }
       api.getOpdrachtUsage(test.id).then(setUsage).catch(() => {})
     } catch {
       setError('Opslaan mislukt.')

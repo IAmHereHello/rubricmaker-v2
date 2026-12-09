@@ -9,6 +9,7 @@ import CijferInput from '../components/CijferInput.jsx'
 import StarInput from '../components/StarInput.jsx'
 import { pyramidLabel } from '../constants.js'
 import MathText from '../components/MathText.jsx'
+import QuestionName from '../components/QuestionName.jsx'
 import {
   isApplicableForQuestion,
   displayCijfer,
@@ -18,7 +19,6 @@ import {
   computeGrade,
   withSessionRoutes,
 } from '../utils/gradingLogic.js'
-import { questionTitle, questionLabel } from '../utils/questionTitle.js'
 import StudentComment from '../components/StudentComment.jsx'
 
 const GRADE_OPTIONS = [
@@ -292,7 +292,7 @@ export default function EditResult() {
               const changed = r.applicable && (prev && !prev.excluded ? prev.points : null) !== r.value
               return (
                 <tr key={r.q.id} style={{ borderTop: '1px solid #eef0f4', background: changed ? '#fffbea' : undefined }}>
-                  <td style={{ ...cell, color: '#888' }}>{questionTitle(r.q, r.nr - 1)}</td>
+                  <td style={cell}><QuestionName nr={r.nr} q={r.q} /></td>
                   <td style={cell}>{r.q.domain || '—'}</td>
                   <td style={cell}>{pyramidLabel(r.q.pyramid_level)}</td>
                   <td style={{ ...cell, textAlign: 'right', color: '#888' }}>{r.q.max_score}</td>

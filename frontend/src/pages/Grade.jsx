@@ -285,6 +285,13 @@ export default function Grade() {
     const needle = vName.trim().toLowerCase()
     return vAvailableStudents.find(s => s.name.toLowerCase() === needle) ?? null
   }, [vName, vAvailableStudents])
+  // Typed name of a student already in the stack: offer to open them again
+  const vEnteredMatch = useMemo(() => {
+    if (!vName.trim() || vSelectedStudent) return null
+    const needle = vName.trim().toLowerCase()
+    const inStack = new Set(session?.student_order || [])
+    return students.find(s => inStack.has(s.id) && s.name.toLowerCase() === needle) ?? null
+  }, [vName, vSelectedStudent, students, session?.student_order])
 
   const vEnteredList = useMemo(() => {
     if (!isVertical || !test) return []
@@ -512,15 +519,28 @@ export default function Grade() {
       const target = fresh.find(s => s.id === targetId)
       const targetMissing = missing.filter(m => m.studentId === targetId)
       targetMissing.forEach(m => revisitedRef.current.add(`${m.qIdx}-${m.studentId}`))
-      setSkipNotice(`${target.name} heeft nog ${questionList(targetMissing.map(m => m.qIdx))} open (route gewijzigd?). ${targetMissing.length === 1 ? 'Die komt' : 'Die komen'} nu eerst.`)
+      setSkipNotice(`${target.name} heeft nog ${questionList(targetMissing.map(m => m.qIdx))} open. ${targetMissing.length === 1 ? 'Die komt' : 'Die komen'} nu eerst.`)
       setVStudentId(targetId)
       setVPos(getApplicableQuestionIndices(test, target).indexOf(targetMissing[0].qIdx))
       return
     }
+    // A stack closed earlier (e.g. per vraag before switching) gets no new students
+    const closing = order.length >= students.length || session?.stack_closed
+    // Before closing: an earlier student left half-way (Naar namenlijst) comes first
+    const earlier = closing
+      ? findVerticalResume(test, stack.filter(s => s.id !== student.id && !revisitedRef.current.has(`v-${s.id}`)), scoresRef.current)
+      : null
+    if (earlier) {
+      revisitedRef.current.add(`v-${earlier.studentId}`)
+      const st = stack.find(s => s.id === earlier.studentId)
+      setSkipNotice(`${st?.name || 'Een leerling'} is nog niet af. Die komt nu eerst.`)
+      setVStudentId(earlier.studentId)
+      setVPos(earlier.pos)
+      return
+    }
     setVStudentId(null)
     setVPos(0)
-    // A stack closed earlier (e.g. per vraag before switching) gets no new students
-    if (order.length >= students.length || session?.stack_closed) await closeStack(order)
+    if (closing) await closeStack(order)
   }
 
   async function handleVPick() {
@@ -549,6 +569,30 @@ export default function Grade() {
     } finally {
       setVBusy(false)
     }
+  }
+
+  // Open a student already in the stack again (to change scores): at their first open
+  // vraag, or at the first vraag when they are complete. Scores are saved as you go.
+  function openVStudent(studentId) {
+    if (vBusy) return
+    const student = students.find(s => s.id === studentId)
+    if (!student) return
+    const idxs = getApplicableQuestionIndices(test, student)
+    if (!idxs.length) { setSkipNotice(`${student.name} heeft geen vragen voor deze route.`); return }
+    const open = idxs.findIndex(i => {
+      const sc = scores[scoreKey(qAt(test, i, student).id, student.id)]
+      return !sc || sc.points === null || sc.points === undefined
+    })
+    setVName('')
+    setVPos(open === -1 ? 0 : open)
+    setVStudentId(student.id)
+  }
+
+  // Per leerling: back to the name list (this vraag's score is saved first)
+  async function backToVNames() {
+    await persistScore()
+    setVStudentId(null)
+    setVPos(0)
   }
 
   async function handleEndVStack() {
@@ -1150,7 +1194,7 @@ export default function Grade() {
                 onChange={e => setVName(e.target.value)}
                 onKeyDown={e => {
                   if (e.key === 'Escape') setVName('')
-                  if (e.key === 'Enter') handleVPick()
+                  if (e.key === 'Enter') { if (vEnteredMatch) openVStudent(vEnteredMatch.id); else handleVPick() }
                 }}
                 placeholder="Begin met typen om een leerling te zoeken…"
                 style={{ width: '100%', fontSize: 15, padding: '9px 12px' }}
@@ -1162,6 +1206,13 @@ export default function Grade() {
             </div>
 
             <div style={{ minHeight: 56, marginBottom: 28 }}>
+              {vEnteredMatch && (
+                <div className="grade-score-row">
+                  <span style={{ fontSize: 16, fontWeight: 700, color: '#1e3a5f' }}>{vEnteredMatch.name}</span>
+                  <span className="text-muted" style={{ fontSize: 13 }}>is al ingevoerd</span>
+                  <button className="btn btn-primary" onClick={() => openVStudent(vEnteredMatch.id)}>Bewerken →</button>
+                </div>
+              )}
               {vSelectedStudent && (
                 <div className="grade-score-row">
                   <span style={{ fontSize: 16, fontWeight: 700, color: '#1e3a5f' }}>{vSelectedStudent.name}</span>
@@ -1186,13 +1237,18 @@ export default function Grade() {
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   {vEnteredList.map(item => (
-                    <div key={item.id} style={{ padding: '4px 10px', background: '#f0f3f8', borderRadius: 6, fontSize: 13 }}>
+                    <button key={item.id} type="button" className="entered-chip" onClick={() => openVStudent(item.id)}
+                            title={item.complete ? `Punten van ${item.name} bekijken of aanpassen` : `Verder met ${item.name}`}>
                       {item.name}{' '}
                       <span style={{ fontWeight: 700, color: item.complete ? '#4caf50' : '#c07000' }}>
                         {item.complete ? '✓' : 'bezig'}
                       </span>
-                    </div>
+                      <span className="entered-chip-edit">✏️</span>
+                    </button>
                   ))}
+                </div>
+                <div className="text-muted" style={{ fontSize: 12, marginTop: 6 }}>
+                  Klik op een naam om de punten te bekijken of aan te passen.
                 </div>
               </div>
             )}
@@ -1640,6 +1696,13 @@ export default function Grade() {
             {!isVertical && isLastStudent && isLastQuestion && (
               <button className="btn btn-primary" onClick={handleNextQuestion}>
                 {fixReturn ? 'Verder waar je was →' : 'Afronden ✓'}
+              </button>
+            )}
+
+            {isVertical && !fixQueue && !session.stack_closed && (
+              <button className="btn btn-secondary" style={{ marginLeft: 'auto' }} onClick={backToVNames}
+                      title="Punten worden bewaard; je kunt deze leerling later weer openen">
+                Naar namenlijst
               </button>
             )}
           </div>
