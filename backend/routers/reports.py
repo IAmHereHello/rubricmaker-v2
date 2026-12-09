@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..route_history import effective_routes
 from .. import versions as V
+from .sessions import session_comments
 from ..models import Student, Score, Question, Session as SessionModel, Test
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -144,6 +145,7 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
                 "learning_goal_threshold": q.learning_goal_threshold,
                 "answer": q.answer or "",
                 "version": V.qversion(q),
+                "title": q.title,
             }
             for q in questions
         ],
@@ -152,6 +154,7 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
                      for s in students],
         "scores": scores_out,
         "class_averages": class_avgs,
+        "student_comments": session_comments(db, session.id),
     }
 
 

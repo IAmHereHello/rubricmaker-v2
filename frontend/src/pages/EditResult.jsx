@@ -18,6 +18,8 @@ import {
   computeGrade,
   withSessionRoutes,
 } from '../utils/gradingLogic.js'
+import { questionTitle, questionLabel } from '../utils/questionTitle.js'
+import StudentComment from '../components/StudentComment.jsx'
 
 const GRADE_OPTIONS = [
   { value: 'expert',          label: 'Expert' },
@@ -290,7 +292,7 @@ export default function EditResult() {
               const changed = r.applicable && (prev && !prev.excluded ? prev.points : null) !== r.value
               return (
                 <tr key={r.q.id} style={{ borderTop: '1px solid #eef0f4', background: changed ? '#fffbea' : undefined }}>
-                  <td style={{ ...cell, color: '#888' }}>V{r.nr}</td>
+                  <td style={{ ...cell, color: '#888' }}>{questionTitle(r.q, r.nr - 1)}</td>
                   <td style={cell}>{r.q.domain || '—'}</td>
                   <td style={cell}>{pyramidLabel(r.q.pyramid_level)}</td>
                   <td style={{ ...cell, textAlign: 'right', color: '#888' }}>{r.q.max_score}</td>
@@ -338,6 +340,10 @@ export default function EditResult() {
           </tfoot>
         </table>
       </div>
+      {session && (
+        <StudentComment sessionId={id} studentId={sid} value={(session.student_comments || {})[sid] || ''}
+          onSaved={c => setSession(sess => ({ ...sess, student_comments: c }))} />
+      )}
       {invalid && (
         <div className="alert alert-error" style={{ marginTop: 12 }}>
           Een score is ongeldig. Vul een heel getal in tussen 0 en het maximum.

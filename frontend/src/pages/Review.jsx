@@ -8,6 +8,8 @@ import { pyramidLabel } from '../constants.js'
 import { hasVersions, testForVersion } from '../utils/versions.js'
 import { displayCijfer, formatCijfer, calcCijfer, shiftCijfer, formatCijferFormula, gradeLabel, computeGrade, withSessionRoutes } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
+import { questionTitle, questionLabel } from '../utils/questionTitle.js'
+import StudentComment from '../components/StudentComment.jsx'
 
 const GRADE_OPTIONS = [
   { value: 'expert',         label: 'Expert' },
@@ -365,7 +367,7 @@ export default function Review() {
                   const isEditingComment = editCommentKey === key
                   return (
                     <tr key={row.q.id} style={{ borderTop: '1px solid #eef0f4' }}>
-                      <td style={{ padding: '7px 12px', color: '#888' }}>V{row.nr}</td>
+                      <td style={{ padding: '7px 12px', color: '#888' }}>{questionTitle(row.q, row.nr - 1)}</td>
                       <td style={{ padding: '7px 12px' }}>{row.q.domain || '—'}</td>
                       <td style={{ padding: '7px 12px' }}>{pyramidLabel(row.q.pyramid_level)}</td>
                       <td style={{ padding: '7px 12px', textAlign: 'right', color: '#888' }}>{row.q.max_score}</td>
@@ -445,6 +447,9 @@ export default function Review() {
               </tfoot>
             </table>
           </div>
+
+          <StudentComment sessionId={id} studentId={student.id} value={(session.student_comments || {})[student.id] || ''}
+            onSaved={c => setSession(sess => ({ ...sess, student_comments: c }))} />
 
           {/* Learning goal summary for goals-based grading */}
           {goalSummary && goalSummary.length > 0 && (

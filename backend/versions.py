@@ -25,7 +25,7 @@ from .models import Question, Score, SessionStudentVersion, StudentGrade, Test
 BASE = "A"
 LETTERS = list(string.ascii_uppercase)
 QUESTION_FIELDS = ["order", "description", "answer", "max_score", "routes", "domain", "pyramid_level",
-                   "learning_goal", "learning_goal_threshold"]
+                   "learning_goal", "learning_goal_threshold", "title"]
 
 
 def test_versions(test) -> list:

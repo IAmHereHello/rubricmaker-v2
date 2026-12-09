@@ -45,7 +45,7 @@ ROUTES = ["oranje", "geel", "blauw"]
 PYRAMID = ["reproductie", "verbinding", "reflectie"]
 QUESTION_FIELDS = [
     "description", "answer", "max_score", "routes", "domain",
-    "pyramid_level", "learning_goal", "learning_goal_threshold",
+    "pyramid_level", "learning_goal", "learning_goal_threshold", "title",
 ]
 FIELD_LABELS = {
     "description": "omschrijving",
@@ -56,6 +56,7 @@ FIELD_LABELS = {
     "pyramid_level": "pyramidelaag",
     "learning_goal": "leerdoel",
     "learning_goal_threshold": "drempel leerdoel",
+    "title": "vraagtitel",
 }
 # Fields that must be equal for a vraag to be compared between colleagues
 COMPARE_FIELDS = ["max_score", "pyramid_level", "domain", "learning_goal"]
@@ -133,6 +134,7 @@ def _question_dict(q):
         "learning_goal": q.learning_goal or None,
         "learning_goal_threshold": q.learning_goal_threshold,
         "version": V.qversion(q),
+        "title": q.title or None,
     }
 
 
@@ -291,6 +293,7 @@ def _new_question(test_id, rq, order):
         learning_goal=rq.get("learning_goal") or None,
         learning_goal_threshold=rq.get("learning_goal_threshold"),
         version=None if (rq.get("version") or V.BASE) == V.BASE else rq["version"],
+        title=rq.get("title") or None,
     )
 
 
@@ -657,6 +660,7 @@ def _apply_questions(db: DBSession, test: Test, rubric, items, accept, effects):
             lq.pyramid_level = rq.get("pyramid_level") or "reproductie"
             lq.learning_goal = rq.get("learning_goal") or None
             lq.learning_goal_threshold = rq.get("learning_goal_threshold")
+            lq.title = rq.get("title") or None
     db.flush()
     for lq in list(local.values()):
         if lq.id is not None:

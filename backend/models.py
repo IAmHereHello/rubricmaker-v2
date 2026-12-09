@@ -18,6 +18,7 @@ class Student(Base):
     year_snapshots = relationship("StudentYearSnapshot", back_populates="student", cascade="all, delete-orphan")
     session_routes = relationship("SessionStudentRoute", back_populates="student", cascade="all, delete-orphan")
     session_versions = relationship("SessionStudentVersion", cascade="all, delete-orphan")
+    session_comments = relationship("SessionStudentComment", cascade="all, delete-orphan")
     opdracht_entries = relationship("OpdrachtEntry", cascade="all, delete-orphan")
     opdracht_scores = relationship("OpdrachtScore", cascade="all, delete-orphan")
     note = relationship("StudentNote", cascade="all, delete-orphan", uselist=False)
@@ -59,6 +60,7 @@ class Question(Base):
     learning_goal_threshold = Column(Integer, nullable=True)  # min points to achieve this learning goal; null = not a goal
     share_key = Column(String, nullable=True)  # stable id of this vraag across shared copies of the rubric
     version = Column(String, nullable=True)    # versie this vraag belongs to ("B", "C" ...); null = versie A
+    title = Column(String, nullable=True)      # vraagtitel, e.g. "1a"; null = derived from the omschrijving when shown
     versions = Column(JSON, nullable=True)     # legacy (before versies were separate): per-versie overrides, converted by _migrate_db
 
     test = relationship("Test", back_populates="questions")
@@ -74,7 +76,7 @@ class Session(Base):
     created_at = Column(DateTime, server_default=func.now())
     student_order = Column(JSON, default=list)        # list[int] — student IDs in grading order
     dismissed_inhalers = Column(JSON, default=list)   # list[int] — student IDs dismissed from retakes
-    grading_mode = Column(String, default="horizontal")  # "horizontal" (per question) | "vertical" (per student)
+    grading_mode = Column(String, default="horizontal")  # "horizontal" (per question) | "vertical" (per student) | "matrix" (Beoordelingen invoeren)
     stack_closed = Column(Boolean, default=False)     # True once the teacher has entered the whole stack (any grading mode)
     share_key = Column(String, nullable=True, index=True)  # stable id across colleagues' copies (Klas overdragen)
     versions = Column(JSON, nullable=True)  # versies ticked when starting this nakijkronde; null = all versies of the toets
@@ -84,6 +86,7 @@ class Session(Base):
     grades = relationship("StudentGrade", back_populates="session", cascade="all, delete-orphan")
     student_routes = relationship("SessionStudentRoute", back_populates="session", cascade="all, delete-orphan")
     student_versions = relationship("SessionStudentVersion", cascade="all, delete-orphan")
+    student_comments = relationship("SessionStudentComment", cascade="all, delete-orphan")
     opdracht_state = relationship("OpdrachtSessionState", cascade="all, delete-orphan", uselist=False)
     opdracht_groups = relationship("OpdrachtGroup", cascade="all, delete-orphan")
     opdracht_entries = relationship("OpdrachtEntry", cascade="all, delete-orphan")
@@ -118,6 +121,18 @@ class SessionStudentVersion(Base):
     session_id = Column(Integer, ForeignKey("sessions.id"), nullable=False, index=True)
     student_id = Column(Integer, ForeignKey("students.id"), nullable=False, index=True)
     version = Column(String, nullable=False)
+
+
+class SessionStudentComment(Base):
+    """Opmerking for one student in one nakijkronde (Beoordelingen invoeren, beoordelingsronde).
+    New table, so create_all() adds it; no migration needed."""
+    __tablename__ = "session_student_comments"
+    __table_args__ = (UniqueConstraint("session_id", "student_id", name="uq_session_student_comment"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(Integer, ForeignKey("sessions.id"), nullable=False, index=True)
+    student_id = Column(Integer, ForeignKey("students.id"), nullable=False, index=True)
+    comment = Column(String, nullable=False, default="")
 
 
 class Score(Base):

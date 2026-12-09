@@ -27,6 +27,7 @@ import {
   qAt,
   studentQuestions,
 } from '../utils/gradingLogic.js'
+import { questionTitle, questionLabel } from '../utils/questionTitle.js'
 
 export default function Grade() {
   const { id } = useParams()
@@ -94,6 +95,7 @@ export default function Grade() {
     async function load() {
       try {
         const [sess, sc] = await Promise.all([api.getSession(id), api.getSessionScores(id)])
+        if (sess.grading_mode === 'matrix') { navigate(`/sessions/${id}/matrix`, { replace: true }); return }
         const [t, studs] = await Promise.all([
           api.getTest(sess.test_id),
           api.getStudents(sess.class_name),
@@ -189,6 +191,11 @@ export default function Grade() {
     setSwitching(true)
     try {
       if (!q1Mode) await persistScore()
+      if (mode === 'matrix') {
+        await api.setSessionMode(id, mode)
+        navigate(`/sessions/${id}/matrix`)
+        return
+      }
       const updated = await api.setSessionMode(id, mode)
       const fresh = await refreshStudents()
       setSession(updated)
@@ -671,8 +678,8 @@ export default function Grade() {
       )].join('/')
       setSkipNotice(
         skippedIndices.length === 1
-          ? `Vraag ${skippedIndices[0] + 1} overgeslagen: geen leerlingen met route ${routeNames} in de stapel.`
-          : `Vragen ${skippedIndices.map(qi => qi + 1).join(', ')} overgeslagen: geen leerlingen met de betreffende routes in de stapel.`
+          ? `${questionLabel(test.questions[skippedIndices[0]], skippedIndices[0])} overgeslagen: geen leerlingen met route ${routeNames} in de stapel.`
+          : `Vragen ${skippedIndices.map(qi => questionTitle(test.questions[qi], qi)).join(', ')} overgeslagen: geen leerlingen met de betreffende routes in de stapel.`
       )
     }
 
@@ -799,8 +806,8 @@ export default function Grade() {
       )].join('/')
       setSkipNotice(
         skippedIndices.length === 1
-          ? `Vraag ${skippedIndices[0] + 1} overgeslagen: geen leerlingen met route ${routeNames} in de stapel.`
-          : `Vragen ${skippedIndices.map(qi => qi + 1).join(', ')} overgeslagen: geen leerlingen met de betreffende routes in de stapel.`
+          ? `${questionLabel(test.questions[skippedIndices[0]], skippedIndices[0])} overgeslagen: geen leerlingen met route ${routeNames} in de stapel.`
+          : `Vragen ${skippedIndices.map(qi => questionTitle(test.questions[qi], qi)).join(', ')} overgeslagen: geen leerlingen met de betreffende routes in de stapel.`
       )
     }
 
@@ -1051,7 +1058,7 @@ export default function Grade() {
     return studentQuestions(test, currentStudent).slice(0, curQIdx).map((q, i) => {
       const sc = scores[scoreKey(q.id, currentStudent.id)]
       return {
-        nr: i + 1,
+        nr: questionTitle(q, i),
         domain: q.domain,
         max_score: q.max_score,
         points: sc?.excluded
@@ -1213,7 +1220,7 @@ export default function Grade() {
               <hr className="divider" />
               {test.questions.map((q, i) => (
                 <div key={q.id} style={{ padding: '3px 0', color: '#aaa', fontSize: 13 }}>
-                  V{i + 1} {q.domain}
+                  {questionTitle(q, i)} {q.domain}
                 </div>
               ))}
             </div>
@@ -1264,7 +1271,7 @@ export default function Grade() {
           <div className="grade-main">
             <div className="grade-question-box">
               <div className="grade-question-label">
-                Vraag 1 · {q1.domain} · {pyramidLabel(q1.pyramid_level)} · max {q1.max_score} pt
+                {questionLabel(q1, 0)} · {q1.domain} · {pyramidLabel(q1.pyramid_level)} · max {q1.max_score} pt
                 {hasVersions(test) && <span className="version-badge" style={{ marginLeft: 8 }}>Versie {effPick || "?"}</span>}
               </div>
               <div className="grade-question-desc"><MathText text={q1.description} /></div>
@@ -1460,7 +1467,7 @@ export default function Grade() {
                   fontWeight: i === 0 ? 700 : 400,
                   fontSize: 13,
                 }}>
-                  {i === 0 ? '▶ ' : '  '}V{i + 1} {q.domain}
+                  {i === 0 ? '▶ ' : '  '}{questionTitle(q, i)} {q.domain}
                 </div>
               ))}
             </div>
@@ -1533,16 +1540,16 @@ export default function Grade() {
             )}
             <span className="grade-progress">
               {fixQueue
-                ? `${fixReturn ? 'Nieuwe route' : 'Inhalen'}: ${fixPos + 1} van ${fixQueue.length} — Vraag ${curQIdx + 1}`
+                ? `${fixReturn ? 'Nieuwe route' : 'Inhalen'}: ${fixPos + 1} van ${fixQueue.length} — ${questionLabel(currentQuestion, curQIdx)}`
                 : isVertical
-                ? `Vraag ${curQIdx + 1} van ${test.questions.length} — Leerling ${(session.student_order || []).indexOf(currentStudent.id) + 1} van ${session.stack_closed ? (session.student_order || []).length : students.length}`
-                : `Vraag ${qIdx + 1} van ${test.questions.length} — Leerling ${sIdx + 1} van ${applicableStudents.length}`}
+                ? `${questionLabel(currentQuestion, curQIdx)} (${curQIdx + 1} van ${test.questions.length}) — Leerling ${(session.student_order || []).indexOf(currentStudent.id) + 1} van ${session.stack_closed ? (session.student_order || []).length : students.length}`
+                : `${questionLabel(currentQuestion, qIdx)} (${qIdx + 1} van ${test.questions.length}) — Leerling ${sIdx + 1} van ${applicableStudents.length}`}
             </span>
           </div>
 
           <div className="grade-question-box">
             <div className="grade-question-label">
-              Vraag {curQIdx + 1} · {currentQuestion.domain} · {pyramidLabel(currentQuestion.pyramid_level)} · max {currentQuestion.max_score} pt
+              {questionLabel(currentQuestion, curQIdx)} · {currentQuestion.domain} · {pyramidLabel(currentQuestion.pyramid_level)} · max {currentQuestion.max_score} pt
               {hasVersions(test) && <span className="version-badge" style={{ marginLeft: 8 }}>Versie {currentStudent.version || 'A'}</span>}
             </div>
             <div className="grade-question-desc"><MathText text={currentQuestion.description} /></div>
@@ -1652,7 +1659,7 @@ export default function Grade() {
                   <table style={{ fontSize: 13 }}>
                     <thead>
                       <tr>
-                        <th style={{ padding: '4px 6px' }}>V#</th>
+                        <th style={{ padding: '4px 6px' }}>Vraag</th>
                         <th style={{ padding: '4px 6px' }}>Domein</th>
                         <th style={{ padding: '4px 6px' }}>Max</th>
                         <th style={{ padding: '4px 6px' }}>Score</th>
@@ -1692,7 +1699,7 @@ export default function Grade() {
                   fontWeight: isCurrent ? 700 : 400,
                   fontSize: 13,
                 }}>
-                  {isPast ? '✓ ' : isCurrent ? '▶ ' : '  '}V{i + 1} {q.domain}
+                  {isPast ? '✓ ' : isCurrent ? '▶ ' : '  '}{questionTitle(q, i)} {q.domain}
                 </div>
               )
             })}
@@ -1746,7 +1753,7 @@ function RouteNotice({ text, onClose }) {
 
 function ModeSwitch({ mode, onSwitch, busy }) {
   const current = mode === 'vertical' ? 'vertical' : 'horizontal'
-  const opts = [['horizontal', 'Per vraag'], ['vertical', 'Per leerling']]
+  const opts = [['horizontal', 'Per vraag'], ['vertical', 'Per leerling'], ['matrix', 'Invoeren']]
   return (
     <div className="mode-switch" role="group" aria-label="Nakijkvolgorde">
       {opts.map(([value, label]) => (
@@ -1755,6 +1762,7 @@ function ModeSwitch({ mode, onSwitch, busy }) {
           type="button"
           className={current === value ? 'active' : ''}
           aria-pressed={current === value}
+          title={value === 'matrix' ? 'Beoordelingen invoeren: alle punten in één tabel, plakken uit Excel' : undefined}
           disabled={busy}
           onClick={() => onSwitch(value)}
         >

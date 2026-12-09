@@ -11,9 +11,10 @@ import MathText, { MathPreview, MathHint } from '../components/MathText.jsx'
 import GraphTools from '../components/GraphTools.jsx'
 import RegradeDialog from '../components/RegradeDialog.jsx'
 import { testVersions, hasVersions, testQuestions, gradingOf, differingTotals, levelOverview, LEVELS, BASE } from '../utils/versions.js'
+import { questionTitle, duplicateTitles } from '../utils/questionTitle.js'
 
 const ROUTES_ALL = ['oranje', 'geel', 'blauw']
-const EMPTY_Q = { description: '', answer: '', max_score: 1, routes: ['oranje', 'geel', 'blauw'], domain: DOMAINS[0], pyramid_level: PYRAMID_LEVELS[0].value, learning_goal: '', learning_goal_threshold: '' }
+const EMPTY_Q = { title: '', description: '', answer: '', max_score: 1, routes: ['oranje', 'geel', 'blauw'], domain: DOMAINS[0], pyramid_level: PYRAMID_LEVELS[0].value, learning_goal: '', learning_goal_threshold: '' }
 const EMPTY_CONFIG = { oranje: { beheerst: '', expert: '' }, geel: { beheerst: '', expert: '' }, blauw: { beheerst: '', expert: '' } }
 
 export default function TestEdit() {
@@ -119,6 +120,7 @@ export default function TestEdit() {
 
   function startEditQ(q) {
     setQForm({
+      title: q.title || '',
       description: q.description,
       answer: q.answer,
       max_score: q.max_score,
@@ -156,7 +158,7 @@ export default function TestEdit() {
       setError(`Drempelwaarde moet tussen 1 en ${maxScore} liggen.`)
       return
     }
-    const payload = { ...qForm, max_score: maxScore, learning_goal: goalName, learning_goal_threshold: threshold }
+    const payload = { ...qForm, title: (qForm.title || '').trim() || null, max_score: maxScore, learning_goal: goalName, learning_goal_threshold: threshold }
     try {
       if (editingQ === 'new') {
         await api.createQuestion({ ...payload, test_id: parseInt(id), order: vQuestions.length, version })
@@ -348,6 +350,20 @@ export default function TestEdit() {
             </p>
           )}
 
+          <div className="field" style={{ marginBottom: 12, maxWidth: 260 }}>
+            <label>Vraagtitel <span className="text-muted" style={{ fontWeight: 400 }}>(optioneel, bijv. 1a of 3c)</span></label>
+            <input
+              type="text" value={qForm.title} maxLength={20} data-question-title
+              onChange={e => setQForm(f => ({ ...f, title: e.target.value }))}
+              placeholder={questionTitle({ description: qForm.description }, editingQ === 'new' ? vQuestions.length : Math.max(0, vQuestions.findIndex(x => x.id === editingQ?.id)))}
+            />
+            {(() => {
+              const t = (qForm.title || '').trim().toLowerCase()
+              const clash = t && vQuestions.some((x, i) => x.id !== editingQ?.id && questionTitle(x, i).toLowerCase() === t)
+              return clash ? <div style={{ fontSize: 12, color: '#b45309', marginTop: 4 }}>Deze titel bestaat al in deze {hasVersions(test) ? 'versie' : 'toets'}.</div> : null
+            })()}
+          </div>
+
           <div className="field" style={{ marginBottom: 12 }}>
             <label>Omschrijving</label>
             <textarea
@@ -473,6 +489,11 @@ export default function TestEdit() {
           <p className="text-muted">Nog geen vragen. Voeg de eerste vraag toe.</p>
         )}
 
+        {duplicateTitles(vQuestions).length > 0 && (
+          <div className="alert alert-warning" style={{ fontSize: 13 }} data-duplicate-titles>
+            Vraagtitel komt dubbel voor: {duplicateTitles(vQuestions).join(', ')}. Bij Beoordelingen invoeren kan een kopregel dan niet goed gekoppeld worden.
+          </div>
+        )}
         {vQuestions.map((q, idx) => (
           <div key={q.id} style={{ display: 'flex', gap: 12, alignItems: 'flex-start', padding: '12px 0', borderBottom: idx < vQuestions.length - 1 ? '1px solid #eef0f4' : 'none' }}>
             {/* Order buttons */}
@@ -484,7 +505,7 @@ export default function TestEdit() {
             {/* Content */}
             <div style={{ flex: 1 }}>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
-                <span style={{ fontWeight: 700, color: '#888', fontSize: 13 }}>V{idx + 1}</span>
+                <span style={{ fontWeight: 700, color: '#888', fontSize: 13 }}>{questionTitle(q, idx)}</span>
                 <span className={levelClass(q.pyramid_level)}>{pyramidLabel(q.pyramid_level)}</span>
                 <span style={{ fontSize: 12, background: '#f0f3f8', borderRadius: 4, padding: '2px 7px', color: '#555' }}>{q.domain || '—'}</span>
                 {q.learning_goal && (

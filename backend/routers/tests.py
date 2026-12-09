@@ -45,6 +45,7 @@ def _serialize_test(t: Test) -> dict:
                     "learning_goal": q.learning_goal,
                     "learning_goal_threshold": q.learning_goal_threshold,
                     "version": V.qversion(q),
+                    "title": q.title,
                 }
                 for q in t.questions
             ],

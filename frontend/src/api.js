@@ -75,6 +75,13 @@ export const makeInhaler = (session_id, student_id) =>
 export const switchStudentVersion = (session_id, student_id, version, points = 'move') =>
   http.put(`/sessions/${session_id}/student/${student_id}/version`, { version, points }).then(r => r.data)
 
+// Beoordelingen invoeren: save the whole matrix ({ rows, remove })
+export const saveMatrix = (session_id, data) =>
+  http.post(`/sessions/${session_id}/matrix`, data).then(r => r.data)
+
+export const setStudentComment = (session_id, student_id, comment) =>
+  http.put(`/sessions/${session_id}/student/${student_id}/comment`, { comment }).then(r => r.data)
+
 export const setSessionVersions = (session_id, versions) =>
   http.put(`/sessions/${session_id}/versions`, { versions }).then(r => r.data)
 

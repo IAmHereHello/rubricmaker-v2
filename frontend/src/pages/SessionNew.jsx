@@ -69,7 +69,7 @@ export default function SessionNew() {
         test_id: parseInt(testId), class_name: className, grading_mode: gradingMode,
         ...(testVersionList ? { versions: ticked } : {}),
       })
-      navigate(`/sessions/${session.id}/grade`)
+      navigate(gradingMode === 'matrix' ? `/sessions/${session.id}/matrix` : `/sessions/${session.id}/grade`)
     } catch { setError('Sessie starten mislukt.') }
   }
 
@@ -137,6 +137,7 @@ export default function SessionNew() {
                       {sess.test_name}
                       {sess.is_opdracht && <span className="text-muted" style={{ fontSize: 12 }}> · Grote opdracht</span>}
                       {!sess.is_opdracht && sess.grading_mode === 'vertical' && <span className="text-muted" style={{ fontSize: 12 }}> · per leerling</span>}
+                      {!sess.is_opdracht && sess.grading_mode === 'matrix' && <span className="text-muted" style={{ fontSize: 12 }}> · beoordelingen invoeren</span>}
                     </td>
                     <td>{sess.class_name}</td>
                     <td>
@@ -191,6 +192,7 @@ export default function SessionNew() {
           <select value={gradingMode} onChange={e => setGradingMode(e.target.value)}>
             <option value="horizontal">Per vraag (A1, B1, C1, A2, B2, …)</option>
             <option value="vertical">Per leerling (A1, A2, A3, B1, B2, …)</option>
+            <option value="matrix">Beoordelingen invoeren (al nagekeken, plakken uit Excel)</option>
           </select>
         </div>
         )}

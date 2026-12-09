@@ -37,7 +37,7 @@ const PAGE_STYLE = {
   boxSizing: 'border-box',
 }
 
-export default function StudentRubric({ student, test: fullTest, session, questions: allQuestions, scores, grade, showCijfer, showGoalsPage = true }) {
+export default function StudentRubric({ student, test: fullTest, session, questions: allQuestions, scores, grade, showCijfer, showGoalsPage = true, comment = '' }) {
   // The vragen and normering of the student's toetsversie
   const questions = questionsFor(allQuestions, student.version)
   const test = { ...fullTest, ...gradingOf(fullTest, student.version) }
@@ -165,7 +165,7 @@ export default function StudentRubric({ student, test: fullTest, session, questi
             return (
               <tr key={q.id} data-pdf-block style={{ borderBottom: '1px solid #e5e7eb', verticalAlign: 'top' }}>
                 <td style={{ padding: '8px 10px' }}>
-                  <div style={{ fontWeight: 600 }}><MathText text={q.description} /></div>
+                  <div style={{ fontWeight: 600 }}>{q.title && <span>{q.title}. </span>}<MathText text={q.description} /></div>
                   <GoalRequirement question={q} />
                   {sc?.comment && (
                     <div style={{ fontSize: 11, color: '#9ca3af', fontStyle: 'italic', marginTop: 3 }}>
@@ -186,6 +186,13 @@ export default function StudentRubric({ student, test: fullTest, session, questi
           })}
         </tbody>
       </table>
+
+      {comment && (
+        <div data-pdf-block data-student-comment style={{ border: '1px solid #e5e7eb', borderRadius: 6, padding: '8px 12px', marginBottom: 18, fontSize: 12 }}>
+          <div style={{ fontWeight: 700, marginBottom: 3 }}>Opmerking</div>
+          <div style={{ whiteSpace: 'pre-wrap' }}>{comment}</div>
+        </div>
+      )}
 
       {!hasGoalsPage && explanationBlock}
     </div>

@@ -28,7 +28,8 @@ from sqlalchemy.orm import Session as DBSession
 from . import opdracht_logic, class_levels
 from .models import (
     OpdrachtEntry, OpdrachtGroup, OpdrachtGroupScore, OpdrachtScore, OpdrachtSessionState,
-    Question, Score, Session as SessionModel, SessionStudentRoute, SessionStudentVersion, Student, StudentGrade,
+    Question, Score, Session as SessionModel, SessionStudentComment, SessionStudentRoute, SessionStudentVersion,
+    Student, StudentGrade,
     StudentNote, StudentYearSnapshot, Test,
 )
 from .route_history import change_student_route, session_route_overrides
@@ -139,6 +140,9 @@ def class_file(db: DBSession, class_name, session_ids=None):
             "routes": {s.share_key: overrides.get(s.id, s.route) for s in students},
             "versions": {skey[sid]: v for sid, v in V.session_versions(db, se.id).items() if sid in skey},
             "session_versions": se.versions or None,
+            "comments": {skey[r.student_id]: r.comment
+                         for r in db.query(SessionStudentComment).filter(SessionStudentComment.session_id == se.id)
+                         if r.student_id in skey and (r.comment or "").strip()},
             "scores": [
                 {"student": skey[sc.student_id], "question": qkey[sc.question_id], "points": sc.points,
                  "excluded": bool(sc.excluded), "comment": sc.comment}
@@ -250,6 +254,8 @@ def read_class_file(data):
         se["routes"] = {k: v for k, v in (se.get("routes") or {}).items() if k in keys and v in ROUTES}
         se["versions"] = {k: v for k, v in (se.get("versions") or {}).items() if k in keys and v in V.LETTERS}
         se["scores"] = [x for x in se.get("scores") or [] if isinstance(x, dict) and x.get("student") in keys]
+        se["comments"] = {k: v for k, v in (se.get("comments") or {}).items()
+                          if k in keys and isinstance(v, str) and v.strip()}
         if se["test"] in legacy:
             # From before versies had vragen of their own: a versie-B student's points were
             # stored on versie A's vragen; they belong to B's own vragen now.
@@ -907,6 +913,9 @@ def _create_session(db, plan, se, test, smap, counts):
     for k, version in (se.get("versions") or {}).items():
         if k in smap:
             _set_version(db, session.id, smap[k], version)
+    for k, text in se["comments"].items():
+        if k in smap:
+            db.add(SessionStudentComment(session_id=session.id, student_id=smap[k].id, comment=text.strip()))
     qid = {q.share_key: q.id for q in test.questions if q.share_key}
     for x in se["scores"]:
         if x["student"] not in smap:
@@ -982,11 +991,19 @@ def _update_session(db, plan, se, local, test, smap, counts):
     for x in se["scores"]:
         by_student.setdefault(x["student"], []).append(x)
     applied = []
-    for fkey in set(by_student) | set(grades):
+    for fkey in set(by_student) | set(grades) | set(se["comments"]):
         if fkey not in smap or not plan.wants(f"result:{se['key']}:{fkey}", fkey):
             continue
         student = smap[fkey]
         applied.append(student.id)
+        if fkey in se["comments"]:
+            row = db.query(SessionStudentComment).filter(SessionStudentComment.session_id == local.id,
+                                                         SessionStudentComment.student_id == student.id).first()
+            if row:
+                row.comment = se["comments"][fkey].strip()
+            else:
+                db.add(SessionStudentComment(session_id=local.id, student_id=student.id,
+                                             comment=se["comments"][fkey].strip()))
         _set_route(db, local.id, student, se["routes"].get(fkey, student.route))
         new_version = (se.get("versions") or {}).get(fkey) or V.BASE
         if V.session_versions(db, local.id).get(student.id, V.BASE) != new_version:

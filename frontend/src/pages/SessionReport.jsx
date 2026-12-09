@@ -11,6 +11,7 @@ import StudentRubric from '../components/StudentRubric.jsx'
 import { GoalRequirement, GoalSummary } from '../components/LearningGoals.jsx'
 import MathText from '../components/MathText.jsx'
 import NeedsCheckBanner from '../components/NeedsCheckBanner.jsx'
+import { questionTitle, questionLabel } from '../utils/questionTitle.js'
 
 function ScoreCell({ sc, maxScore }) {
   if (!sc) return <span className="text-muted">—</span>
@@ -137,7 +138,7 @@ function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
               return (
                 <tr key={q.id} style={{ verticalAlign: 'top' }}>
                   <td>
-                    <div style={{ fontWeight: 500 }}><MathText text={q.description} /></div>
+                    <div style={{ fontWeight: 500 }}>{q.title && <span>{q.title}. </span>}<MathText text={q.description} /></div>
                     {!sc?.excluded && <GoalRequirement question={q} fontSize={12} />}
                   </td>
                   <td>{q.domain || '—'}</td>
@@ -155,6 +156,12 @@ function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
             })}
           </tbody>
         </table>
+      )}
+
+      {student && (data.student_comments || {})[student.id] && (
+        <div style={{ marginTop: 16, fontSize: 14 }} data-student-comment>
+          <strong>Opmerking:</strong> <span style={{ whiteSpace: 'pre-wrap' }}>{data.student_comments[student.id]}</span>
+        </div>
       )}
 
       {student && (
@@ -211,14 +218,14 @@ function ClassView({ data }) {
   // or merged per vraagnummer. cellQ(s) = the vraag of student s in this row (or null).
   const byVersion = Object.fromEntries(allVersions.map(v => [v, questionsFor(data.questions, v)]))
   const rows = !many
-    ? byVersion.A.map((q, i) => ({ key: q.id, label: `${i + 1}.`, q, cellQ: () => q }))
+    ? byVersion.A.map((q, i) => ({ key: q.id, label: `${questionTitle(q, i)}.`, q, cellQ: () => q }))
     : merged
     ? Array.from({ length: Math.max(...Object.values(byVersion).map(qs => qs.length)) }, (_, i) => {
         const q = allVersions.map(v => byVersion[v][i]).find(Boolean)
-        return { key: `n${i}`, label: `${i + 1}.`, q, merged: true, cellQ: st => byVersion[st.version || 'A']?.[i] || null }
+        return { key: `n${i}`, label: `${questionTitle(q, i)}.`, q, merged: true, cellQ: st => byVersion[st.version || 'A']?.[i] || null }
       })
     : allVersions.flatMap(v => byVersion[v].map((q, i) => ({
-        key: q.id, label: `${i + 1}${v}.`, q, version: v, cellQ: st => ((st.version || 'A') === v ? q : null),
+        key: q.id, label: `${questionTitle(q, i)}${v}.`, q, version: v, cellQ: st => ((st.version || 'A') === v ? q : null),
       })))
 
   // Average per row over the students shown. Versies can differ in max. punten: then
@@ -782,6 +789,7 @@ export default function SessionReport() {
                   grade={gradeMap[sid] ?? null}
                   showCijfer={exportTarget.showCijfer}
                   showGoalsPage={exportTarget.showGoalsPage}
+                  comment={(data.student_comments || {})[sid] || ''}
                 />
               </div>
             )
