@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import * as api from '../api.js'
+import GradingModesInfo from '../components/GradingModesInfo.jsx'
 
 export default function SessionNew() {
   const [tests, setTests] = useState([])
@@ -165,7 +166,8 @@ export default function SessionNew() {
         </div>
       )}
 
-      <div className="card" style={{ maxWidth: 480 }}>
+      <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+      <div className="card" style={{ maxWidth: 480, flex: '1 1 380px', marginBottom: 0 }}>
         <h2 style={{ fontSize: 15, fontWeight: 600, marginBottom: 16, color: '#1e3a5f' }}>
           Nieuwe sessie
         </h2>
@@ -214,6 +216,8 @@ export default function SessionNew() {
         <button className="btn btn-primary" onClick={start} disabled={!testId || !className}>
           Nakijksessie starten →
         </button>
+      </div>
+      <GradingModesInfo />
       </div>
     </div>
   )

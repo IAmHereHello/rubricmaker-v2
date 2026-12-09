@@ -9,6 +9,7 @@ import CijferInput from '../components/CijferInput.jsx'
 import StarInput from '../components/StarInput.jsx'
 import { pyramidLabel } from '../constants.js'
 import MathText from '../components/MathText.jsx'
+import QuestionName from '../components/QuestionName.jsx'
 import {
   isApplicableForQuestion,
   displayCijfer,
@@ -276,7 +277,7 @@ export default function EditResult() {
         <table style={{ width: '100%', fontSize: 13 }}>
           <thead>
             <tr style={{ background: '#f5f7fb' }}>
-              <th style={{ ...cell, textAlign: 'left' }}>V#</th>
+              <th style={{ ...cell, textAlign: 'left' }}>Vraag</th>
               <th style={{ ...cell, textAlign: 'left' }}>Domein</th>
               <th style={{ ...cell, textAlign: 'left' }}>Niveaulaag</th>
               <th style={{ ...cell, textAlign: 'right' }}>Max</th>
@@ -290,7 +291,7 @@ export default function EditResult() {
               const changed = r.applicable && (prev && !prev.excluded ? prev.points : null) !== r.value
               return (
                 <tr key={r.q.id} style={{ borderTop: '1px solid #eef0f4', background: changed ? '#fffbea' : undefined }}>
-                  <td style={{ ...cell, color: '#888' }}>V{r.nr}</td>
+                  <td style={cell}><QuestionName nr={r.nr} q={r.q} /></td>
                   <td style={cell}>{r.q.domain || '—'}</td>
                   <td style={cell}>{pyramidLabel(r.q.pyramid_level)}</td>
                   <td style={{ ...cell, textAlign: 'right', color: '#888' }}>{r.q.max_score}</td>
