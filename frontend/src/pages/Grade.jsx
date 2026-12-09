@@ -822,7 +822,7 @@ export default function Grade() {
     const nextVersion = version === BASE ? undefined : version
     const switched = { ...student, version: nextVersion }
     const studs = students.map(s => (s.id === student.id ? switched : s))
-    setStudents(studs)
+    // Scores first: the score input fills itself when the student's versie changes
     if (res.moved || res.dropped || res.wiped || res.capped?.length) {
       const sc = await api.getSessionScores(id)
       const map = {}
@@ -830,6 +830,7 @@ export default function Grade() {
       scoresRef.current = map
       setScores(map)
     }
+    setStudents(studs)
     if (notice) {
       const parts = []
       const from = student.version || BASE

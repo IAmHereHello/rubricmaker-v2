@@ -80,9 +80,11 @@ def session_versions(db: DBSession, session_id: int) -> Dict[int, str]:
 
 
 def chosen_students(db: DBSession, session_id: int) -> set:
-    """Students for whom a versie was chosen in this session (also A)."""
+    """Students for whom a versie was chosen in this session (also A). A student with
+    points counts as chosen too (results from before versions had to be chosen)."""
     rows = db.query(SessionStudentVersion).filter(SessionStudentVersion.session_id == session_id).all()
-    return {r.student_id for r in rows}
+    scored = db.query(Score.student_id).filter(Score.session_id == session_id).distinct().all()
+    return {r.student_id for r in rows} | {sid for (sid,) in scored}
 
 
 class VersionLookup:
