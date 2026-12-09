@@ -16,6 +16,14 @@ const ROUTES_ALL = ['oranje', 'geel', 'blauw']
 const EMPTY_Q = { description: '', answer: '', max_score: 1, routes: ['oranje', 'geel', 'blauw'], domain: DOMAINS[0], pyramid_level: PYRAMID_LEVELS[0].value, learning_goal: '', learning_goal_threshold: '' }
 const EMPTY_CONFIG = { oranje: { beheerst: '', expert: '' }, geel: { beheerst: '', expert: '' }, blauw: { beheerst: '', expert: '' } }
 
+// The vraag form holds the same content as the stored vraag (routes in any order, empty = null)
+function sameQuestion(payload, q) {
+  const norm = v => (v === '' || v === undefined ? null : v)
+  return Object.keys(payload).every(k => k === 'routes'
+    ? JSON.stringify([...(payload.routes || [])].sort()) === JSON.stringify([...(q.routes || [])].sort())
+    : JSON.stringify(norm(payload[k])) === JSON.stringify(norm(q[k])))
+}
+
 export default function TestEdit() {
   const { id } = useParams()
   const [test, setTest] = useState(null)
@@ -101,6 +109,7 @@ export default function TestEdit() {
 
   async function saveName() {
     if (!testName.trim()) { setError('Naam mag niet leeg zijn.'); return }
+    if (testName.trim() === test.name) { setTestName(test.name); setNameEdit(false); return }   // nothing changed
     try {
       const updated = await api.updateTest(id, { name: testName.trim() })
       setTest(t => ({ ...t, name: updated.name }))
@@ -157,6 +166,8 @@ export default function TestEdit() {
       return
     }
     const payload = { ...qForm, max_score: maxScore, learning_goal: goalName, learning_goal_threshold: threshold }
+    // Opslaan without any change: just close the form (no save, no share question)
+    if (editingQ !== 'new' && sameQuestion(payload, editingQ)) { cancelQ(); return }
     try {
       if (editingQ === 'new') {
         await api.createQuestion({ ...payload, test_id: parseInt(id), order: vQuestions.length, version })
@@ -182,6 +193,11 @@ export default function TestEdit() {
 
   async function saveGrading() {
     setGradingError('')
+    if (gradingBase !== null && gradingKey === gradingBase) {   // nothing changed: no save, no share question
+      setGradingSaved('Geen wijzigingen.')
+      setTimeout(() => setGradingSaved(false), 2000)
+      return
+    }
     if (gradingMethod === 'cijfer') {
       const m = parseFloat(String(cijferForm.multiplier).replace(',', '.'))
       const o = parseFloat(String(cijferForm.offset).replace(',', '.'))

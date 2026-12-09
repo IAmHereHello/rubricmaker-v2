@@ -8,6 +8,7 @@ import { pyramidLabel } from '../constants.js'
 import { hasVersions, testForVersion } from '../utils/versions.js'
 import { displayCijfer, formatCijfer, calcCijfer, shiftCijfer, formatCijferFormula, gradeLabel, computeGrade, withSessionRoutes } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
+import QuestionName from '../components/QuestionName.jsx'
 
 const GRADE_OPTIONS = [
   { value: 'expert',         label: 'Expert' },
@@ -351,7 +352,7 @@ export default function Review() {
             <table style={{ width: '100%', fontSize: 13 }}>
               <thead>
                 <tr style={{ background: '#f5f7fb' }}>
-                  <th style={{ padding: '8px 12px', textAlign: 'left' }}>V#</th>
+                  <th style={{ padding: '8px 12px', textAlign: 'left' }}>Vraag</th>
                   <th style={{ padding: '8px 12px', textAlign: 'left' }}>Domein</th>
                   <th style={{ padding: '8px 12px', textAlign: 'left' }}>Niveaulaag</th>
                   <th style={{ padding: '8px 12px', textAlign: 'right' }}>Max</th>
@@ -365,7 +366,7 @@ export default function Review() {
                   const isEditingComment = editCommentKey === key
                   return (
                     <tr key={row.q.id} style={{ borderTop: '1px solid #eef0f4' }}>
-                      <td style={{ padding: '7px 12px', color: '#888' }}>V{row.nr}</td>
+                      <td style={{ padding: '7px 12px' }}><QuestionName nr={row.nr} q={row.q} /></td>
                       <td style={{ padding: '7px 12px' }}>{row.q.domain || '—'}</td>
                       <td style={{ padding: '7px 12px' }}>{pyramidLabel(row.q.pyramid_level)}</td>
                       <td style={{ padding: '7px 12px', textAlign: 'right', color: '#888' }}>{row.q.max_score}</td>
