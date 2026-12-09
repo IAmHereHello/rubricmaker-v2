@@ -65,6 +65,7 @@ class QuestionCreate(BaseModel):
     learning_goal: Optional[str] = None
     learning_goal_threshold: Optional[int] = None
     version: Optional[str] = None   # versie this vraag belongs to (None/"A" = A)
+    title: Optional[str] = None     # vraagtitel, e.g. "1a" (None = derived from the omschrijving)
 
 class QuestionUpdate(BaseModel):
     version: Optional[str] = None   # ignored: a vraag belongs to one versie (kept so older callers still work)
@@ -77,6 +78,7 @@ class QuestionUpdate(BaseModel):
     pyramid_level: Optional[str] = None
     learning_goal: Optional[str] = None
     learning_goal_threshold: Optional[int] = None
+    title: Optional[str] = None
 
 class QuestionOut(BaseModel):
     id: int
@@ -91,6 +93,7 @@ class QuestionOut(BaseModel):
     learning_goal: Optional[str] = None
     learning_goal_threshold: Optional[int] = None
     version: Optional[str] = None
+    title: Optional[str] = None
     model_config = {"from_attributes": True}
 
     @field_validator('version', mode='before')
@@ -109,7 +112,7 @@ class SessionCreate(BaseModel):
     test_id: int
     class_name: str
     versions: Optional[List[str]] = None  # versies that occur in this nakijkronde (None = all)
-    grading_mode: Literal["horizontal", "vertical"] = "horizontal"
+    grading_mode: Literal["horizontal", "vertical", "matrix"] = "horizontal"
 
 class SessionOut(BaseModel):
     id: int
@@ -175,7 +178,7 @@ class StudentRouteUpdate(BaseModel):
     route: Literal["oranje", "geel", "blauw"]
 
 class SessionModeUpdate(BaseModel):
-    grading_mode: Literal["horizontal", "vertical"]
+    grading_mode: Literal["horizontal", "vertical", "matrix"]
 
 class InhalerDismissBody(BaseModel):
     student_id: int
@@ -244,3 +247,20 @@ class StudentGradeOut(BaseModel):
     stars: Optional[int] = 0
     needs_check: Optional[bool] = False
     model_config = {"from_attributes": True}
+
+
+# ── Beoordelingen invoeren ─────────────────────────────────────────────────────
+
+class MatrixRow(BaseModel):
+    student_id: int
+    route: Optional[str] = None
+    version: Optional[str] = None
+    scores: Dict[str, Optional[int]] = {}   # vraag id -> points (None = not filled in yet)
+    comment: Optional[str] = None
+
+class MatrixSave(BaseModel):
+    rows: List[MatrixRow] = []
+    remove: List[int] = []
+
+class StudentCommentUpdate(BaseModel):
+    comment: str = ""

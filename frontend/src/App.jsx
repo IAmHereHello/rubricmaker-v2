@@ -5,6 +5,7 @@ import TestList from './pages/TestList.jsx'
 import TestEdit from './pages/TestEdit.jsx'
 import SessionNew from './pages/SessionNew.jsx'
 import Grade from './pages/Grade.jsx'
+import MatrixGrade from './pages/MatrixGrade.jsx'
 import Review from './pages/Review.jsx'
 import EditResult from './pages/EditResult.jsx'
 import StudentProgress from './pages/StudentProgress.jsx'
@@ -109,6 +110,7 @@ const router = createBrowserRouter(createRoutesFromElements(
     <Route path="/tests/:id/edit" element={<TestEdit />} />
     <Route path="/sessions/new" element={<SessionNew />} />
     <Route path="/sessions/:id/grade" element={<OpdrachtSwitch normal={Grade} opdracht={OpdrachtGrade} />} />
+    <Route path="/sessions/:id/matrix" element={<OpdrachtSwitch normal={MatrixGrade} redirect={p => `/sessions/${p.id}/grade`} />} />
     <Route path="/sessions/:id/review" element={<OpdrachtSwitch normal={Review} redirect={p => `/reports/session/${p.id}?view=results`} />} />
     <Route path="/sessions/:id/edit/:studentId" element={<OpdrachtSwitch normal={EditResult} redirect={p => `/sessions/${p.id}/grade?student=${p.studentId}&from=report`} />} />
     <Route path="/classes/import" element={<ClassImport />} />

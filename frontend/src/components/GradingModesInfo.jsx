@@ -10,6 +10,10 @@ export const GRADING_MODES = [
     text: 'Je kijkt de hele toets van één leerling na voordat je de volgende pakt. Typ de naam en ga alle vragen langs. Klik later op een ingevoerde naam om punten aan te passen.',
   },
   {
+    name: 'Beoordelingen invoeren',
+    text: 'Voor toetsen die je al hebt nagekeken. Je krijgt een tabel met een rij per leerling en een kolom per vraag, en plakt namen en punten zo uit Excel. De rubricmaker herkent de namen en waarschuwt bij punten die niet kunnen.',
+  },
+  {
     name: 'Grote opdracht',
     text: 'Voor posters, verslagen en projecten. Per onderdeel klik je een niveau aan in plaats van punten in te typen. Groepswerk en individueel werk beoordeel je samen of apart.',
   },
@@ -36,7 +40,7 @@ export default function GradingModesInfo() {
         ))}
       </dl>
       <div className="text-muted" style={{ fontSize: 12, marginTop: 4 }}>
-        Per vraag en per leerling kun je tijdens het nakijken nog wisselen.
+        Tussen per vraag, per leerling en beoordelingen invoeren kun je tijdens het nakijken nog wisselen.
       </div>
     </div>
   )

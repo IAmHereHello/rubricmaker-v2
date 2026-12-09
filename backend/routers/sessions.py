@@ -5,9 +5,9 @@ from typing import List
 from ..database import get_db
 from ..models import Session as SessionModel, Score, Test as TestModel, Student as StudentModel, StudentGrade
 from .. import opdracht_logic
-from ..models import SessionStudentRoute
+from ..models import SessionStudentRoute, SessionStudentComment
 from ..route_history import change_student_route, session_route_overrides
-from ..schemas import SessionCreate, SessionOut, SessionListOut, SessionOrderUpdate, SessionModeUpdate, InhalerDismissBody, StudentRouteUpdate, StudentVersionUpdate
+from ..schemas import SessionCreate, SessionOut, SessionListOut, SessionOrderUpdate, SessionModeUpdate, InhalerDismissBody, StudentRouteUpdate, StudentVersionUpdate, MatrixSave, StudentCommentUpdate
 from .. import versions as V
 from ..sharing import _local_questions, compute_grade
 
@@ -156,6 +156,7 @@ def get_session(id: int, db: DBSession = Depends(get_db)):
         "student_versions": V.session_versions(db, id),
         "versions": V.session_version_list(obj),
         "version_chosen": sorted(V.chosen_students(db, id)),
+        "student_comments": session_comments(db, id),
         "scores": [
             {
                 "id": s.id,
@@ -341,6 +342,7 @@ def delete_session(id: int, db: DBSession = Depends(get_db)):
     db.query(StudentGrade).filter(StudentGrade.session_id == id).delete()
     db.query(SessionStudentRoute).filter(SessionStudentRoute.session_id == id).delete()
     db.query(V.SessionStudentVersion).filter(V.SessionStudentVersion.session_id == id).delete()
+    db.query(SessionStudentComment).filter(SessionStudentComment.session_id == id).delete()
     db.delete(obj)
     db.commit()
     return {"ok": True}
@@ -355,3 +357,168 @@ def undismiss_inhaler(id: int, student_id: int, db: DBSession = Depends(get_db))
     obj.dismissed_inhalers = dismissed
     db.commit()
     return {"id": obj.id, "dismissed_inhalers": dismissed}
+
+
+# ── Opmerking per leerling ─────────────────────────────────────────────────────
+
+def session_comments(db: DBSession, session_id: int) -> dict:
+    """{student_id: opmerking} for students with an opmerking in this nakijkronde."""
+    rows = db.query(SessionStudentComment).filter(SessionStudentComment.session_id == session_id).all()
+    return {r.student_id: r.comment for r in rows if (r.comment or "").strip()}
+
+
+def _set_comment(db: DBSession, session_id: int, student_id: int, comment) -> None:
+    text = (comment or "").strip()
+    row = db.query(SessionStudentComment).filter(SessionStudentComment.session_id == session_id,
+                                                 SessionStudentComment.student_id == student_id).first()
+    if not text:
+        if row:
+            db.delete(row)
+    elif row:
+        row.comment = text
+    else:
+        db.add(SessionStudentComment(session_id=session_id, student_id=student_id, comment=text))
+
+
+@router.put("/{id}/student/{student_id}/comment")
+def set_student_comment(id: int, student_id: int, body: StudentCommentUpdate, db: DBSession = Depends(get_db)):
+    obj = db.query(SessionModel).filter(SessionModel.id == id).first()
+    if not obj:
+        raise HTTPException(404, "Sessie niet gevonden")
+    _set_comment(db, id, student_id, body.comment)
+    db.commit()
+    return {"student_comments": session_comments(db, id)}
+
+
+# ── Beoordelingen invoeren (matrix) ────────────────────────────────────────────
+
+@router.post("/{id}/matrix")
+def save_matrix(id: int, body: MatrixSave, db: DBSession = Depends(get_db)):
+    """Save the whole matrix of Beoordelingen invoeren at once.
+
+    rows: per leerling the route, versie, points per vraag id of that versie (null = not
+    filled in yet) and opmerking. Vragen outside the route are stored as n.v.t.
+    remove: leerlingen whose row was emptied: their points, result, versie and opmerking in
+    this round go and they leave the stack (inhaler)."""
+    obj = db.query(SessionModel).filter(SessionModel.id == id).first()
+    if not obj:
+        raise HTTPException(404, "Sessie niet gevonden")
+    test = obj.test
+    if test.grading_method == "opdracht":
+        raise HTTPException(400, "Beoordelingen invoeren werkt niet voor een Grote opdracht.")
+    versions_all = V.test_versions(test)
+    seen = set()
+    for row in body.rows:
+        if row.student_id in seen:
+            raise HTTPException(400, "Een leerling staat twee keer in de lijst.")
+        seen.add(row.student_id)
+    if seen & set(body.remove):
+        raise HTTPException(400, "Een leerling staat zowel in de lijst als bij wissen.")
+
+    order = list(obj.student_order or [])
+    dismissed = list(obj.dismissed_inhalers or [])
+
+    for sid in body.remove:
+        db.query(Score).filter(Score.session_id == id, Score.student_id == sid).delete()
+        db.query(StudentGrade).filter(StudentGrade.session_id == id, StudentGrade.student_id == sid).delete()
+        db.query(V.SessionStudentVersion).filter(V.SessionStudentVersion.session_id == id,
+                                                 V.SessionStudentVersion.student_id == sid).delete()
+        _set_comment(db, id, sid, "")
+        order = [x for x in order if x != sid]
+        dismissed = [x for x in dismissed if x != sid]
+
+    ticked = list(V.session_version_list(obj)) if obj.versions else None
+    questions_all = None
+    changed_students = []
+    for row in body.rows:
+        student = db.query(StudentModel).filter(StudentModel.id == row.student_id).first()
+        if not student or student.class_name != obj.class_name:
+            raise HTTPException(400, "Onbekende leerling voor deze klas.")
+        route = session_route_overrides(db, id).get(student.id, student.route)
+        route_changed = False
+        if row.route and row.route != route:
+            if row.route not in ("oranje", "geel", "blauw"):
+                raise HTTPException(400, "Onbekende route.")
+            change_student_route(db, student, row.route, from_session_id=id)
+            route = row.route
+            route_changed = True
+        version = (row.version or V.BASE) if V.has_versions(test) else V.BASE
+        if version not in versions_all:
+            raise HTTPException(400, f"Versie {version} bestaat niet.")
+        old_version = V.session_versions(db, id).get(student.id, V.BASE)
+        if V.has_versions(test):
+            V._set_row(db, id, student.id, version)
+            if ticked is not None and version not in ticked:
+                ticked.append(version)
+        qs = V.questions_of(test, version)
+        qids = {q.id for q in qs}
+        existing = {sc.question_id: sc for sc in db.query(Score).filter(Score.session_id == id, Score.student_id == student.id)}
+        changed = old_version != version or route_changed
+        for qid, sc in list(existing.items()):
+            if qid not in qids:
+                db.delete(sc)
+                changed = True
+        given = {int(k): v for k, v in (row.scores or {}).items()}
+        for q in qs:
+            sc = existing.get(q.id)
+            if route not in (q.routes or []):
+                if sc is None:
+                    db.add(Score(session_id=id, student_id=student.id, question_id=q.id, points=None, excluded=True))
+                elif not sc.excluded:
+                    sc.excluded = True
+                    changed = True
+                continue
+            val = given.get(q.id)
+            if val is not None and (val < 0 or val > q.max_score):
+                raise HTTPException(400, f"{student.name}: {val} past niet bij een vraag van max. {q.max_score}.")
+            if val is None:
+                if sc is not None and (sc.points is not None or sc.excluded):
+                    changed = True
+                    if sc.comment:
+                        sc.points = None
+                        sc.excluded = False
+                    else:
+                        db.delete(sc)
+                continue
+            if sc is None:
+                db.add(Score(session_id=id, student_id=student.id, question_id=q.id, points=val, excluded=False))
+                changed = True
+            elif sc.points != val or sc.excluded:
+                sc.points = val
+                sc.excluded = False
+                changed = True
+        if row.comment is not None:
+            _set_comment(db, id, student.id, row.comment)
+        if student.id not in order:
+            order.append(student.id)
+        dismissed = [x for x in dismissed if x != student.id]
+        if changed:
+            changed_students.append((student.id, route, version))
+
+    db.flush()
+    # Results already given are recalculated; a result set by hand is marked "te controleren".
+    for sid, route, version in changed_students:
+        grade = db.query(StudentGrade).filter(StudentGrade.session_id == id, StudentGrade.student_id == sid).first()
+        if not grade:
+            continue
+        if questions_all is None:
+            questions_all = _local_questions(db, test.id)
+        scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded}
+                  for sc in db.query(Score).filter(Score.session_id == id, Score.student_id == sid)}
+        method, config = V.grading_of(test, version)
+        new = compute_grade(route, questions_all, scores, method, config, grade.stars or 0, version)
+        if grade.is_manual:
+            grade.needs_check = True
+        elif new is None:
+            db.delete(grade)
+        else:
+            grade.grade = new
+            grade.review_done = False
+
+    if ticked is not None:
+        obj.versions = sorted(set(ticked), key=V.LETTERS.index)
+    obj.student_order = order
+    obj.dismissed_inhalers = dismissed
+    obj.stack_closed = True
+    db.commit()
+    return get_session(id, db)

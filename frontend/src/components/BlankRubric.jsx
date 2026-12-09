@@ -142,7 +142,7 @@ export function BlankToetsRubric({ test, route, student, version, showAnswers = 
           {questions.map(q => (
             <tr key={q.id} data-pdf-block style={{ borderBottom: '1px solid #e5e7eb', verticalAlign: 'middle' }}>
               <td style={{ padding: '9px 10px' }}>
-                <div style={{ fontWeight: 600 }}><MathText text={q.description} /></div>
+                <div style={{ fontWeight: 600 }}>{q.title && <span>{q.title}. </span>}<MathText text={q.description} /></div>
                 {showGoals && <GoalRequirement question={q} />}
                 {showAnswers && q.answer && (
                   <div style={{ fontSize: 11, color: '#374151', marginTop: 3, whiteSpace: 'pre-wrap' }}>

@@ -10,6 +10,7 @@ import VersionPicker from '../components/VersionPicker.jsx'
 import VersionSwitchDialog from '../components/VersionSwitchDialog.jsx'
 import { isApplicableForQuestion, displayCijfer, formatCijfer, calcCijfer, shiftCijfer, formatCijferFormula, gradeLabel, computeGrade, withSessionRoutes } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
+import { questionTitle, questionLabel } from '../utils/questionTitle.js'
 
 const GRADE_OPTIONS = [
   { value: 'expert',          label: 'Expert' },
@@ -435,7 +436,7 @@ export default function InhalerGrade() {
             <table style={{ width: '100%', fontSize: 13 }}>
               <thead>
                 <tr style={{ background: '#f5f7fb' }}>
-                  <th style={{ padding: '8px 12px', textAlign: 'left' }}>V#</th>
+                  <th style={{ padding: '8px 12px', textAlign: 'left' }}>Vraag</th>
                   <th style={{ padding: '8px 12px', textAlign: 'left' }}>Domein</th>
                   <th style={{ padding: '8px 12px', textAlign: 'left' }}>Niveaulaag</th>
                   <th style={{ padding: '8px 12px', textAlign: 'right' }}>Max</th>
@@ -448,7 +449,7 @@ export default function InhalerGrade() {
                   const isEditing = editKey === key
                   return (
                     <tr key={row.q.id} style={{ borderTop: '1px solid #eef0f4' }}>
-                      <td style={{ padding: '7px 12px', color: '#888' }}>V{row.nr}</td>
+                      <td style={{ padding: '7px 12px', color: '#888' }}>{questionTitle(row.q, row.nr - 1)}</td>
                       <td style={{ padding: '7px 12px' }}>{row.q.domain || '—'}</td>
                       <td style={{ padding: '7px 12px' }}>{pyramidLabel(row.q.pyramid_level)}</td>
                       <td style={{ padding: '7px 12px', textAlign: 'right', color: '#888' }}>{row.q.max_score}</td>
@@ -587,14 +588,14 @@ export default function InhalerGrade() {
             <RouteBadge route={student.route} />
           <VersionPicker test={fullTest} value={student.version} onChange={v => setPendingVersion(v)} disabled={versionBusy} />
             <span className="grade-progress">
-              Vraag {qIdx + 1} van {test.questions.length}
+              {questionLabel(currentQuestion, qIdx)} ({qIdx + 1} van {test.questions.length})
             </span>
           </div>
 
           {versionNotice && <div className="alert alert-warning" style={{ fontSize: 13 }}>{versionNotice}</div>}
           <div className="grade-question-box">
             <div className="grade-question-label">
-              Vraag {qIdx + 1} · {currentQuestion.domain} · {pyramidLabel(currentQuestion.pyramid_level)} · max {currentQuestion.max_score} pt
+              {questionLabel(currentQuestion, qIdx)} · {currentQuestion.domain} · {pyramidLabel(currentQuestion.pyramid_level)} · max {currentQuestion.max_score} pt
             </div>
             <div className="grade-question-desc"><MathText text={currentQuestion.description} /></div>
             {currentQuestion.answer && (
@@ -654,7 +655,7 @@ export default function InhalerGrade() {
                   <span style={{ width: 16 }}>
                     {!applicable ? '' : done ? '✓' : isCurrent ? '▶' : ''}
                   </span>
-                  <span>V{i + 1} {q.domain}</span>
+                  <span>{questionTitle(q, i)} {q.domain}</span>
                   {!applicable && <span style={{ fontSize: 11, color: '#bbb' }}>n.v.t.</span>}
                 </div>
               )

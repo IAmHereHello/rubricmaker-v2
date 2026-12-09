@@ -19,6 +19,7 @@ import {
   computeGrade,
   withSessionRoutes,
 } from '../utils/gradingLogic.js'
+import StudentComment from '../components/StudentComment.jsx'
 
 const GRADE_OPTIONS = [
   { value: 'expert',          label: 'Expert' },
@@ -339,6 +340,10 @@ export default function EditResult() {
           </tfoot>
         </table>
       </div>
+      {session && (
+        <StudentComment sessionId={id} studentId={sid} value={(session.student_comments || {})[sid] || ''}
+          onSaved={c => setSession(sess => ({ ...sess, student_comments: c }))} />
+      )}
       {invalid && (
         <div className="alert alert-error" style={{ marginTop: 12 }}>
           Een score is ongeldig. Vul een heel getal in tussen 0 en het maximum.

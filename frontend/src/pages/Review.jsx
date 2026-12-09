@@ -8,6 +8,7 @@ import { pyramidLabel } from '../constants.js'
 import { hasVersions, testForVersion } from '../utils/versions.js'
 import { displayCijfer, formatCijfer, calcCijfer, shiftCijfer, formatCijferFormula, gradeLabel, computeGrade, withSessionRoutes } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
+import StudentComment from '../components/StudentComment.jsx'
 import QuestionName from '../components/QuestionName.jsx'
 
 const GRADE_OPTIONS = [
@@ -446,6 +447,9 @@ export default function Review() {
               </tfoot>
             </table>
           </div>
+
+          <StudentComment sessionId={id} studentId={student.id} value={(session.student_comments || {})[student.id] || ''}
+            onSaved={c => setSession(sess => ({ ...sess, student_comments: c }))} />
 
           {/* Learning goal summary for goals-based grading */}
           {goalSummary && goalSummary.length > 0 && (
