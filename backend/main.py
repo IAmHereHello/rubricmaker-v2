@@ -33,6 +33,10 @@ def _migrate_db():
             # Toetsversies
             "ALTER TABLE tests ADD COLUMN versions TEXT",
             "ALTER TABLE questions ADD COLUMN versions TEXT",
+            # Toetsversies als losse toetsen in een map
+            "ALTER TABLE questions ADD COLUMN version TEXT",
+            "ALTER TABLE tests ADD COLUMN version_grading TEXT",
+            "ALTER TABLE sessions ADD COLUMN versions TEXT",
         ]:
             try:
                 conn.execute(text(stmt))
@@ -52,6 +56,39 @@ def _migrate_db():
             ))
             conn.execute(text("PRAGMA user_version = 1"))
             conn.commit()
+
+        # Toetsversies became separate vragen per versie. Toetsen made with the earlier
+        # versies (per-versie overrides on shared vragen) are converted once; a copy of the
+        # database is made first because points of students move to the new vragen.
+        version = conn.execute(text("PRAGMA user_version")).scalar() or 0
+        if version < 2:
+            legacy = conn.execute(text(
+                "SELECT COUNT(*) FROM questions WHERE versions IS NOT NULL AND versions != 'null'"
+            )).scalar()
+            if legacy:
+                _backup_db("voor-versies-omzetten")
+            from .database import SessionLocal
+            from . import versions as V
+            db = SessionLocal()
+            try:
+                V.convert_legacy(db)
+            finally:
+                db.close()
+            conn.execute(text("PRAGMA user_version = 2"))
+            conn.commit()
+
+
+def _backup_db(label):
+    import os
+    import shutil
+    from datetime import datetime
+    path = engine.url.database
+    if not path or path == ":memory:" or not os.path.exists(path):
+        return
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    root, ext = os.path.splitext(path)
+    shutil.copy2(path, f"{root}.backup-{label}-{stamp}{ext or '.db'}")
+
 
 _migrate_db()
 

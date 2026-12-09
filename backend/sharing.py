@@ -34,6 +34,9 @@ from . import versions as V
 RUBRIC_FORMAT = "rubricmaker-rubric"
 RESULTS_FORMAT = "rubricmaker-resultaten"
 FILE_VERSION = 1
+# A rubric file of a toets with versies (every versie has vragen of its own). Older apps
+# refuse it with the "nieuwere versie" message; files without versies stay version 1.
+RUBRIC_VERSIONS_FILE_VERSION = 2
 # A results file with several toetsen ("tests" list). Older apps refuse it with the
 # "nieuwere versie" message instead of misreading it; single-toets files stay version 1.
 RESULTS_BUNDLE_VERSION = 2
@@ -129,8 +132,28 @@ def _question_dict(q):
         "pyramid_level": q.pyramid_level,
         "learning_goal": q.learning_goal or None,
         "learning_goal_threshold": q.learning_goal_threshold,
-        "versions": copy.deepcopy(q.versions) or {},
+        "version": V.qversion(q),
     }
+
+
+def _ordered_questions(test: Test):
+    """Vragen of all versies: versie A first, then B ..., each in its own order."""
+    return [q for v in V.test_versions(test) for q in V.questions_of(test, v)]
+
+
+def question_label(q, number, versioned):
+    return f"Vraag {number} (versie {V.qversion(q)})" if versioned else f"Vraag {number}"
+
+
+def _numbered(questions):
+    """[(question, number within its versie)]"""
+    seen = {}
+    out = []
+    for q in questions:
+        v = V.qversion(q)
+        seen[v] = seen.get(v, 0) + 1
+        out.append((q, seen[v]))
+    return out
 
 
 def rubric_dict(test: Test):
@@ -141,7 +164,8 @@ def rubric_dict(test: Test):
         "grade_config": copy.deepcopy(test.grade_config),
         "levels": clean_labels(test.levels),
         "versions": V.test_versions(test),
-        "questions": [_question_dict(q) for q in sorted(test.questions, key=lambda q: (q.order, q.id))],
+        "version_grading": copy.deepcopy(test.version_grading) or {},
+        "questions": [_question_dict(q) for q in _ordered_questions(test)],
     }
 
 
@@ -149,7 +173,7 @@ def rubric_file(db: DBSession, test: Test):
     ensure_share_ids(db, test)
     return {
         "format": RUBRIC_FORMAT,
-        "version": FILE_VERSION,
+        "version": RUBRIC_VERSIONS_FILE_VERSION if V.has_versions(test) else FILE_VERSION,
         "exported_at": _now(),
         "rubric": rubric_dict(test),
     }
@@ -198,16 +222,54 @@ def validate_rubric(rubric):
         q["routes"] = [r for r in (q.get("routes") or []) if r in ROUTES]
     versions = [v for v in (rubric.get("versions") or []) if v in V.LETTERS]
     rubric["versions"] = sorted(set([V.BASE] + versions), key=V.LETTERS.index)
-    for q in questions:
-        q["versions"] = V.clean_versions_dict(q.get("versions"), rubric["versions"]) or {}
+    _expand_legacy_versions(rubric)
+    for q in rubric["questions"]:
+        v = q.get("version") or V.BASE
+        q["version"] = v if v in rubric["versions"] else None
+    rubric["questions"] = [q for q in rubric["questions"] if q["version"]]
+    # Vragen in the same order as rubric_dict: versie A first, then B ...
+    rubric["questions"].sort(key=lambda q: V.LETTERS.index(q["version"]))
+    rubric["version_grading"] = V.clean_version_grading(rubric.get("version_grading"), rubric["versions"]) or {}
     if rubric.get("grade_config") is not None and not isinstance(rubric["grade_config"], dict):
         raise SharingError("Het rubricbestand bevat een ongeldige normering.")
     rubric["levels"] = clean_labels(rubric.get("levels"))
     return rubric
 
 
+def _expand_legacy_versions(rubric):
+    """A file from before versies were separate (shared vragen with per-versie overrides):
+    give every versie vragen of its own, with the same keys the database conversion uses."""
+    questions = rubric["questions"]
+    if any(q.get("version") for q in questions):
+        for q in questions:
+            q.pop("versions", None)
+        return
+    out = list(questions)
+    if len(rubric["versions"]) > 1:
+        for v in rubric["versions"][1:]:
+            for q in questions:
+                data = (q.get("versions") or {}).get(v) or {}
+                nq = {k: copy.deepcopy(val) for k, val in q.items() if k != "versions"}
+                nq.update({k: val for k, val in data.items()
+                           if k in ("description", "answer", "max_score", "learning_goal", "learning_goal_threshold")})
+                try:
+                    nq["max_score"] = int(nq.get("max_score"))
+                except (TypeError, ValueError):
+                    nq["max_score"] = q["max_score"]
+                nq["share_key"] = f"{q['share_key']}-{v}"
+                nq["version"] = v
+                out.append(nq)
+        if not rubric.get("version_grading"):
+            rubric["version_grading"] = {v: {"grading_method": rubric.get("grading_method"),
+                                             "grade_config": copy.deepcopy(rubric.get("grade_config"))}
+                                         for v in rubric["versions"][1:]}
+    for q in out:
+        q.pop("versions", None)
+    rubric["questions"] = out
+
+
 def read_rubric_file(data):
-    _check_format(data, RUBRIC_FORMAT)
+    _check_format(data, RUBRIC_FORMAT, max_version=RUBRIC_VERSIONS_FILE_VERSION)
     return validate_rubric(copy.deepcopy(data.get("rubric")))
 
 
@@ -228,7 +290,7 @@ def _new_question(test_id, rq, order):
         pyramid_level=rq.get("pyramid_level") or "reproductie",
         learning_goal=rq.get("learning_goal") or None,
         learning_goal_threshold=rq.get("learning_goal_threshold"),
-        versions=copy.deepcopy(rq.get("versions")) or None,
+        version=None if (rq.get("version") or V.BASE) == V.BASE else rq["version"],
     )
 
 
@@ -247,6 +309,7 @@ def import_new(db: DBSession, rubric):
         share_id=rubric["share_id"],
         levels=rubric.get("levels") or None,
         versions=_versions_of(rubric),
+        version_grading=copy.deepcopy(rubric.get("version_grading")) or None,
     )
     db.add(test)
     db.flush()
@@ -290,11 +353,13 @@ def calc_cijfer(scored, max_pts, grade_config, stars=0):
 
 
 def compute_grade(route, questions, scores, method, grade_config, stars=0, version=None):
-    """questions: dicts with id-like key 'key' (and optional 'versions');
-    scores: {key: {'points', 'excluded'}}; version: the student's versie (None = A)."""
+    """questions: dicts with id-like key 'key' (and optional 'version': the versie the vraag
+    belongs to); scores: {key: {'points', 'excluded'}}; version: the student's versie (None = A).
+    method/grade_config: the normering of that versie."""
     if not method or not grade_config:
         return None
-    applicable = [V.versioned_dict(q, version) for q in questions if route in (q["routes"] or [])]
+    version = version or V.BASE
+    applicable = [q for q in questions if route in (q["routes"] or []) and V.qversion(q) == version]
 
     def counted(q):
         sc = scores.get(q["key"])
@@ -349,7 +414,7 @@ def _local_questions(db: DBSession, test_id):
     return [{
         "key": q.id, "max_score": q.max_score, "routes": q.routes or [],
         "learning_goal": q.learning_goal, "learning_goal_threshold": q.learning_goal_threshold,
-        "versions": q.versions or {},
+        "version": V.qversion(q),
     } for q in qs]
 
 
@@ -371,9 +436,10 @@ def _auto_grades(db: DBSession, test: Test):
             route = routes.get(g.student_id)
             if route is None:
                 continue
+            version = versions.get(g.student_id, V.BASE)
+            method, config = V.grading_of(test, version)
             out[(session.id, g.student_id)] = compute_grade(
-                route, questions, scores.get(g.student_id, {}),
-                test.grading_method, test.grade_config, g.stars or 0, versions.get(g.student_id),
+                route, questions, scores.get(g.student_id, {}), method, config, g.stars or 0, version,
             )
     return out
 
@@ -432,6 +498,21 @@ def diff_rubric(db: DBSession, test: Test, rubric):
             "old": _normering_of(test.grading_method, test.grade_config),
             "new": _normering_of(rubric.get("grading_method"), rubric.get("grade_config")),
         })
+    if not is_opdracht(test.grading_method):
+        # Normering of the other versies (each versie has its own)
+        remote_vs = rubric.get("versions") or [V.BASE]
+        for v in remote_vs:
+            if v == V.BASE:
+                continue
+            lg = (test.version_grading or {}).get(v) if v in V.test_versions(test) else None
+            rg = (rubric.get("version_grading") or {}).get(v) or {}
+            old = _normering_of(*V.grading_of(test, v)) if lg is not None else None
+            new = _normering_of(rg.get("grading_method"), rg.get("grade_config"))
+            if old is None and not rg:
+                continue
+            if old is None or not _same(old, new):
+                items.append({"id": f"normering:{v}", "kind": "normering", "version": v, "default": True,
+                              "old": old, "new": new})
 
     if is_opdracht(test.grading_method):
         local_sections = _sections_of(test.grade_config)
@@ -472,43 +553,35 @@ def diff_rubric(db: DBSession, test: Test, rubric):
         items.append({"id": "versions", "kind": "versions", "default": True,
                       "old": local_versions, "new": remote_versions,
                       "student_count": sum(len(V.students_on_version(db, test, v)) for v in removed_vs)})
-    all_versions = sorted(set(local_versions) | set(remote_versions), key=V.LETTERS.index)
+    versioned = len(set(local_versions) | set(remote_versions)) > 1
 
-    local_qs = sorted(test.questions, key=lambda q: (q.order, q.id))
+    local_qs = _ordered_questions(test)
     local = {q.share_key: q for q in local_qs if q.share_key}
     remote_index = {rq["share_key"]: i for i, rq in enumerate(rubric["questions"])}
-    for i, rq in enumerate(rubric["questions"]):
+    for rq, number in _numbered(rubric["questions"]):
+        label = question_label(rq, number, versioned)
         lq = local.get(rq["share_key"])
         if lq is None:
             items.append({"id": f"q:{rq['share_key']}", "kind": "new", "key": rq["share_key"],
-                          "label": f"Vraag {i + 1}", "description": rq.get("description") or "",
-                          "max_score": rq["max_score"], "default": True})
+                          "label": label, "description": rq.get("description") or "",
+                          "max_score": rq["max_score"], "default": True, "version": rq.get("version") or V.BASE})
             continue
         ld = _question_dict(lq)
         changes = [
             {"field": f, "label": FIELD_LABELS[f], "old": ld.get(f), "new": rq.get(f)}
             for f in QUESTION_FIELDS if _norm(ld.get(f)) != _norm(rq.get(f))
         ]
-        # Other versies: per field, labelled "versie B: antwoord"
-        for v in all_versions:
-            if v == V.BASE:
-                continue
-            lv = V.versioned_dict(ld, v) if v in local_versions else {}
-            rv = V.versioned_dict(rq, v) if v in remote_versions else {}
-            for f in V.VERSION_FIELDS:
-                if _norm(lv.get(f)) != _norm(rv.get(f)):
-                    changes.append({"field": f"{v}.{f}", "label": f"versie {v}: {FIELD_LABELS[f]}",
-                                    "old": lv.get(f), "new": rv.get(f)})
         if changes:
             items.append({"id": f"q:{rq['share_key']}", "kind": "changed", "key": rq["share_key"],
-                          "label": f"Vraag {i + 1}", "description": rq.get("description") or "",
+                          "label": label, "description": rq.get("description") or "",
                           "changes": changes, "default": True,
                           "score_count": db.query(Score).filter(Score.question_id == lq.id, Score.points.isnot(None)).count()})
-    for i, lq in enumerate(local_qs):
+    for lq, number in _numbered(local_qs):
         if lq.share_key and lq.share_key not in remote_index:
             items.append({"id": f"q:{lq.share_key}", "kind": "removed", "key": lq.share_key,
-                          "label": f"Jouw vraag {i + 1}", "description": lq.description or "",
-                          "max_score": lq.max_score, "default": False,
+                          "label": "Jouw " + question_label(lq, number, versioned).lower(),
+                          "description": lq.description or "",
+                          "max_score": lq.max_score, "default": False, "version": V.qversion(lq),
                           "score_count": db.query(Score).filter(Score.question_id == lq.id, Score.points.isnot(None)).count()})
     return items
 
@@ -536,19 +609,31 @@ def move_targets(test: Test, rubric, items, accept):
                 out.append({"key": cid, "label": c.get("name") or "(naamloos)"})
         return out
     local = {q.share_key for q in test.questions if q.share_key}
+    versioned = len(set(V.test_versions(test)) | set(rubric.get("versions") or [V.BASE])) > 1
     out = []
-    for i, rq in enumerate(rubric["questions"]):
+    for rq, number in _numbered(rubric["questions"]):
         if rq["share_key"] in local or _accepted(accept, f"q:{rq['share_key']}", by_id):
-            out.append({"key": rq["share_key"], "label": f"Vraag {i + 1}", "description": rq.get("description") or "",
-                        "max_score": rq["max_score"]})
+            out.append({"key": rq["share_key"], "label": question_label(rq, number, versioned),
+                        "description": rq.get("description") or "",
+                        "max_score": rq["max_score"], "version": rq.get("version") or V.BASE})
     return out
+
+
+def _cap_scores(db: DBSession, q, effects):
+    """Scores above the vraag's maximumscore are capped; the student is marked "te controleren"."""
+    for sc in db.query(Score).filter(Score.question_id == q.id, Score.points.isnot(None)).all():
+        if sc.points > q.max_score:
+            sc.points = q.max_score
+            effects["capped"].add((sc.session_id, sc.student_id))
 
 
 def _apply_questions(db: DBSession, test: Test, rubric, items, accept, effects):
     by_id = {it["id"]: it for it in items}
-    local_qs = sorted(test.questions, key=lambda q: (q.order, q.id))
+    _apply_versions(db, test, rubric, by_id, accept, effects)
+    local_qs = _ordered_questions(test)
     local = {q.share_key: q for q in local_qs if q.share_key}
     remote = {rq["share_key"]: rq for rq in rubric["questions"]}
+    versions_now = V.test_versions(test)
 
     # New and changed vragen
     for rq in rubric["questions"]:
@@ -556,6 +641,8 @@ def _apply_questions(db: DBSession, test: Test, rubric, items, accept, effects):
         if not _accepted(accept, f"q:{key}", by_id):
             continue
         lq = local.get(key)
+        if lq is None and (rq.get("version") or V.BASE) not in versions_now:
+            continue  # vraag of a versie that was not taken over
         if lq is None:
             nq = _new_question(test.id, rq, 0)
             db.add(nq)
@@ -569,13 +656,11 @@ def _apply_questions(db: DBSession, test: Test, rubric, items, accept, effects):
             lq.pyramid_level = rq.get("pyramid_level") or "reproductie"
             lq.learning_goal = rq.get("learning_goal") or None
             lq.learning_goal_threshold = rq.get("learning_goal_threshold")
-            lq.versions = copy.deepcopy(rq.get("versions")) or None
     db.flush()
-    _apply_versions(db, test, rubric, by_id, accept, effects)
     for lq in list(local.values()):
         if lq.id is not None:
             # Lower maximumscore: scores above it are capped and the student marked "te controleren"
-            V.cap_question_scores(db, lq, effects)
+            _cap_scores(db, lq, effects)
     db.flush()
 
     # Removed vragen: move scores first if asked, then delete
@@ -627,7 +712,8 @@ def _apply_questions(db: DBSession, test: Test, rubric, items, accept, effects):
 
 
 def _apply_versions(db: DBSession, test: Test, rubric, by_id, accept, effects):
-    """Take the file's list of versies. Students on a versie that disappears go to versie A."""
+    """Take the file's list of versies. A versie that disappears is removed with its vragen;
+    students who made it lose their points and result for this toets (they were warned)."""
     if "versions" not in by_id or not _accepted(accept, "versions", by_id):
         return
     remote_versions = rubric.get("versions") or [V.BASE]
@@ -636,14 +722,20 @@ def _apply_versions(db: DBSession, test: Test, rubric, by_id, accept, effects):
         if v in remote_versions:
             continue
         for session_id, student_id in V.students_on_version(db, test, v):
+            effects["deleted_scores"] += db.query(Score).filter(
+                Score.session_id == session_id, Score.student_id == student_id, Score.points.isnot(None)).count()
+            db.query(Score).filter(Score.session_id == session_id, Score.student_id == student_id).delete()
             db.query(SessionStudentVersion).filter(SessionStudentVersion.session_id == session_id,
                                                    SessionStudentVersion.student_id == student_id).delete()
             effects["capped"].add((session_id, student_id))
+        for q in V.questions_of(test, v):
+            db.query(Score).filter(Score.question_id == q.id).delete()
+            db.delete(q)
+        if test.version_grading and v in test.version_grading:
+            test.version_grading = {k: g for k, g in test.version_grading.items() if k != v} or None
     test.versions = _versions_of(rubric)
-    for q in test.questions:
-        if q.versions:
-            q.versions = {k: v for k, v in q.versions.items() if k in remote_versions} or None
     db.flush()
+    db.expire(test, ["questions"])
 
 
 def _apply_opdracht(db: DBSession, test: Test, rubric, items, accept, effects):
@@ -769,6 +861,13 @@ def run_update(db: DBSession, test: Test, rubric, accept, commit):
             test.grading_method = rubric.get("grading_method")
             test.grade_config = copy.deepcopy(rubric.get("grade_config"))
         _apply_questions(db, test, rubric, items, accept, effects)
+        for v in V.test_versions(test):
+            item_id = f"normering:{v}"
+            if item_id in by_id and _accepted(accept, item_id, by_id):
+                rg = (rubric.get("version_grading") or {}).get(v) or {}
+                test.version_grading = {**(test.version_grading or {}),
+                                        v: {"grading_method": rg.get("grading_method"),
+                                            "grade_config": copy.deepcopy(rg.get("grade_config"))}}
     db.flush()
     db.expire(test, ["questions"])
 
@@ -845,7 +944,7 @@ def results_data(db: DBSession, test: Test, shuffle=True, labels_wanted=None):
     labels_wanted: only these klas labels (None = all)."""
     sessions = db.query(SessionModel).filter(SessionModel.test_id == test.id).order_by(SessionModel.created_at, SessionModel.id).all()
     labels = _class_labels(sessions)
-    questions = sorted(test.questions, key=lambda q: (q.order, q.id))
+    questions = _ordered_questions(test)
     classes = []
     for session in sessions:
         if labels_wanted is not None and labels[session.id] not in labels_wanted:
@@ -878,11 +977,12 @@ def results_data(db: DBSession, test: Test, shuffle=True, labels_wanted=None):
             grades = {g.student_id: g for g in db.query(StudentGrade).filter(StudentGrade.session_id == session.id).all()}
             qdicts = [{"key": q.id, "max_score": q.max_score, "routes": q.routes or [],
                        "learning_goal": q.learning_goal, "learning_goal_threshold": q.learning_goal_threshold,
-                       "versions": q.versions or {}}
+                       "version": V.qversion(q)}
                       for q in questions]
             for s in students:
                 route = routes[s.id]
-                applicable = [q for q in questions if route in (q.routes or [])]
+                version = versions.get(s.id, V.BASE)
+                applicable = [q for q in questions if route in (q.routes or []) and V.qversion(q) == version]
                 own = scores.get(s.id, {})
                 complete = bool(applicable) and all(
                     own.get(q.id) is not None and (own[q.id].points is not None or own[q.id].excluded)
@@ -895,7 +995,7 @@ def results_data(db: DBSession, test: Test, shuffle=True, labels_wanted=None):
                 grade = g.grade if g else compute_grade(
                     route, qdicts,
                     {qid: {"points": sc.points, "excluded": sc.excluded} for qid, sc in own.items()},
-                    test.grading_method, test.grade_config, 0, versions.get(s.id),
+                    *V.grading_of(test, version), 0, version,
                 )
                 rows.append({
                     "route": route,
@@ -932,7 +1032,7 @@ def results_file(db: DBSession, test: Test, labels_wanted=None):
     ensure_share_ids(db, test)
     return {
         **_results_header(db),
-        "version": FILE_VERSION,
+        "version": RESULTS_BUNDLE_VERSION if V.has_versions(test) else FILE_VERSION,
         "rubric": rubric_dict(test),
         "classes": results_data(db, test, labels_wanted=labels_wanted),
     }
@@ -969,12 +1069,35 @@ def export_options(db: DBSession):
     return out
 
 
+def _is_legacy_rubric(rubric):
+    qs = (rubric or {}).get("questions") or []
+    return len((rubric or {}).get("versions") or []) > 1 and not any(isinstance(q, dict) and q.get("version") for q in qs)
+
+
+def _upgrade_results(rubric, classes):
+    """Results from before versies had vragen of their own: scores of a student on versie B
+    were stored under versie A's vraag keys; move them to the keys of B's own vragen."""
+    legacy = _is_legacy_rubric(rubric)
+    rubric = validate_rubric(copy.deepcopy(rubric))
+    if not legacy or not isinstance(classes, list):
+        return rubric, classes
+    out = []
+    for c in classes:
+        c = copy.deepcopy(c)
+        for st in c.get("students") or []:
+            v = st.get("version") or V.BASE
+            if v != V.BASE and isinstance(st.get("scores"), dict):
+                st["scores"] = {f"{k}-{v}": val for k, val in st["scores"].items()}
+        out.append(c)
+    return rubric, out
+
+
 def _import_one(db: DBSession, inst, teacher, exported_at, rubric, classes):
     """Store one toets of a results file. Classes replace earlier ones with the same
     klas label from this colleague; other klassen from earlier files are kept."""
-    rubric = validate_rubric(copy.deepcopy(rubric))
     if not isinstance(classes, list):
         raise SharingError("Het resultatenbestand is onvolledig.")
+    rubric, classes = _upgrade_results(rubric, classes)
     row = db.query(ComparisonImport).filter(ComparisonImport.share_id == rubric["share_id"],
                                             ComparisonImport.installation_id == inst).first()
     replaced = row is not None
@@ -1044,8 +1167,14 @@ def _participants(db: DBSession, share_id):
                       "rubric": rubric_dict(own), "classes": results_data(db, own, shuffle=False)})
     for row in db.query(ComparisonImport).filter(ComparisonImport.share_id == share_id).order_by(ComparisonImport.id).all():
         data = row.data or {}
+        rubric, classes = data.get("rubric") or {}, data.get("classes") or []
+        if _is_legacy_rubric(rubric):
+            try:
+                rubric, classes = _upgrade_results(rubric, classes)
+            except SharingError:
+                pass
         parts.append({"id": row.id, "teacher_name": row.teacher_name, "own": False,
-                      "rubric": data.get("rubric") or {}, "classes": data.get("classes") or []})
+                      "rubric": rubric, "classes": classes})
     return parts
 
 
@@ -1131,8 +1260,9 @@ def _rows(parts, base, route, fill):
 def _compare_questions(parts, base, route):
     base_qs = base.get("questions") or []
     by_part = {p["id"]: {q["share_key"]: q for q in p["rubric"].get("questions") or []} for p in parts}
+    versioned = len(base.get("versions") or [V.BASE]) > 1
     questions = []
-    for i, bq in enumerate(base_qs):
+    for bq, number in _numbered(base_qs):
         reasons = []
         for p in parts[1:]:
             pq = by_part[p["id"]].get(bq["share_key"])
@@ -1143,8 +1273,10 @@ def _compare_questions(parts, base, route):
                 if _norm(pq.get(f)) != _norm(bq.get(f)):
                     reasons.append(f"{FIELD_LABELS[f]} verschilt bij {p['teacher_name']} "
                                    f"({bq.get(f) or '-'} / {pq.get(f) or '-'})")
+        version = bq.get("version") or V.BASE
         questions.append({
-            "key": bq["share_key"], "label": f"V{i + 1}", "description": bq.get("description") or "",
+            "key": bq["share_key"], "label": f"V{number}{version}" if versioned else f"V{number}",
+            "number": number, "version": version, "description": bq.get("description") or "",
             "max_score": bq["max_score"], "pyramid_level": bq.get("pyramid_level"), "domain": bq.get("domain") or "",
             "learning_goal": bq.get("learning_goal") or None, "comparable": not reasons, "reasons": reasons,
         })
@@ -1166,12 +1298,12 @@ def _compare_questions(parts, base, route):
     def fill(meta, students, p):
         own_qs = by_part[p["id"]]
 
-        def qmax(q, s):
-            # max. punten of the student's versie, from this participant's own rubric
+        def qmax(q):
+            # max. punten from this participant's own rubric
             pq = own_qs.get(q["key"])
-            return V.max_score(pq, s.get("version")) if pq else q["max_score"]
+            return pq["max_score"] if pq else q["max_score"]
 
-        def agg(qs):
+        def sums(qs):
             scored = max_pts = 0
             for s in students:
                 sc = s.get("scores") or {}
@@ -1179,9 +1311,14 @@ def _compare_questions(parts, base, route):
                     v = sc.get(q["key"])
                     if isinstance(v, (int, float)):
                         scored += v
-                        max_pts += qmax(q, s)
-            return _pct(scored, max_pts)
+                        max_pts += qmax(q)
+            return scored, max_pts
+
+        def agg(qs):
+            return _pct(*sums(qs))
         meta["questions"] = {q["key"]: agg([q]) for q in comparable}
+        # raw [scored, max] per vraag, so versies can be shown merged per vraagnummer
+        meta["question_sums"] = {q["key"]: list(sums([q])) for q in comparable}
         meta["pyramid"] = {lv: agg([q for q in comparable if q["pyramid_level"] == lv]) for lv in pyramid}
         meta["domains"] = {d: agg([q for q in comparable if q["domain"] == d]) for d in domains}
         meta["goals"] = {g: agg([q for q in comparable if q["learning_goal"] == g]) for g in goals}
@@ -1192,6 +1329,7 @@ def _compare_questions(parts, base, route):
     return {
         "kind": "toets",
         "name": base.get("name"),
+        "versions": base.get("versions") or [V.BASE],
         "questions": questions,
         "extra_questions": extra,
         "pyramid": pyramid,

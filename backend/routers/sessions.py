@@ -40,10 +40,11 @@ def list_sessions(db: DBSession = Depends(get_db)):
         else:
             stud_rows = db.query(StudentModel).filter(StudentModel.id.in_(count_ids)).all()
             route_map = {st.id: overrides.get(st.id, st.route) for st in stud_rows}
-            questions = test.questions if test else []
+            svs = V.session_versions(db, s.id)
+            by_version = {v: V.questions_of(test, v) for v in V.test_versions(test)} if test else {}
             total = sum(
-                sum(1 for sid in count_ids if route_map.get(sid) in (q.routes or []))
-                for q in questions
+                sum(1 for q in by_version.get(svs.get(sid, V.BASE), []) if route_map.get(sid) in (q.routes or []))
+                for sid in count_ids
             )
             graded = db.query(Score).filter(
                 Score.session_id == s.id,
@@ -82,6 +83,8 @@ def list_sessions(db: DBSession = Depends(get_db)):
             grading_mode=mode,
             student_routes=overrides,
             student_versions=V.session_versions(db, s.id),
+            versions=V.session_version_list(s) if test else [V.BASE],
+            version_chosen=sorted(V.chosen_students(db, s.id)),
         ))
     return result
 
@@ -119,7 +122,13 @@ def _opdracht_list_item(db, s, test):
 
 @router.post("", response_model=SessionOut)
 def create_session(session: SessionCreate, db: DBSession = Depends(get_db)):
-    obj = SessionModel(**session.model_dump(), student_order=[], dismissed_inhalers=[])
+    data = session.model_dump()
+    test = db.query(TestModel).filter(TestModel.id == session.test_id).first()
+    if test is None:
+        raise HTTPException(404, "Toets niet gevonden")
+    chosen = [v for v in (data.pop("versions") or []) if v in V.test_versions(test)]
+    obj = SessionModel(**data, student_order=[], dismissed_inhalers=[],
+                       versions=sorted(set(chosen), key=V.LETTERS.index) if chosen else None)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -145,6 +154,8 @@ def get_session(id: int, db: DBSession = Depends(get_db)):
         "stack_closed": bool(obj.stack_closed),
         "student_routes": session_route_overrides(db, id),
         "student_versions": V.session_versions(db, id),
+        "versions": V.session_version_list(obj),
+        "version_chosen": sorted(V.chosen_students(db, id)),
         "scores": [
             {
                 "id": s.id,
@@ -221,11 +232,26 @@ def switch_student_route(id: int, student_id: int, body: StudentRouteUpdate, db:
     }
 
 
+@router.put("/{id}/versions")
+def set_session_versions(id: int, body: dict, db: DBSession = Depends(get_db)):
+    """Change which versies are ticked for this nakijkronde."""
+    obj = db.query(SessionModel).filter(SessionModel.id == id).first()
+    if not obj:
+        raise HTTPException(404, "Sessie niet gevonden")
+    chosen = [v for v in (body.get("versions") or []) if v in V.test_versions(obj.test)]
+    obj.versions = sorted(set(chosen), key=V.LETTERS.index) if chosen else None
+    db.commit()
+    return {"versions": V.session_version_list(obj)}
+
+
 @router.put("/{id}/student/{student_id}/version")
 def switch_student_version(id: int, student_id: int, body: StudentVersionUpdate, db: DBSession = Depends(get_db)):
-    """Put a student on another versie in this nakijkronde. Points stay per opgave; points
-    above the new max. are capped (student marked "te controleren"); a stored result is
-    calculated again."""
+    """Choose or switch a student's versie in this nakijkronde.
+
+    points="move" ("punten overnemen"): points go to the vraag with the same number in the
+    new versie, capped at its max.; vragen the new versie lacks lose their points. A stored
+    result is calculated again with the new versie's normering and marked "te controleren".
+    points="wipe" ("punten wissen"): the student's points and result in this round are removed."""
     obj = db.query(SessionModel).filter(SessionModel.id == id).first()
     if not obj:
         raise HTTPException(404, "Sessie niet gevonden")
@@ -236,30 +262,37 @@ def switch_student_version(id: int, student_id: int, body: StudentVersionUpdate,
     if body.version not in V.test_versions(test):
         raise HTTPException(400, "Deze versie bestaat niet.")
     old_version = V.session_versions(db, id).get(student_id, V.BASE)
-    result = V.set_student_version(db, id, student_id, body.version, test.questions)
+    result = V.set_student_version(db, id, student_id, body.version, test, body.points)
     db.flush()
 
     grade_change = None
     grade = db.query(StudentGrade).filter(StudentGrade.session_id == id, StudentGrade.student_id == student_id).first()
     if grade and old_version != body.version:
-        route = session_route_overrides(db, id).get(student.id, student.route)
-        scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded}
-                  for sc in db.query(Score).filter(Score.session_id == id, Score.student_id == student_id)}
-        new = compute_grade(route, _local_questions(db, test.id), scores, test.grading_method,
-                            test.grade_config, grade.stars or 0, body.version)
-        old = grade.grade
-        if new is not None and not grade.is_manual:
-            grade.grade = new
-        if result["capped"] or (new is not None and new != old):
+        if body.points == "wipe":
+            grade_change = {"old": grade.grade, "new": None, "is_manual": bool(grade.is_manual), "auto": None,
+                            "removed": True}
+            db.delete(grade)
+        else:
+            route = session_route_overrides(db, id).get(student.id, student.route)
+            scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded}
+                      for sc in db.query(Score).filter(Score.session_id == id, Score.student_id == student_id)}
+            method, config = V.grading_of(test, body.version)
+            new = compute_grade(route, _local_questions(db, test.id), scores, method, config,
+                                grade.stars or 0, body.version)
+            old = grade.grade
+            if new is not None and not grade.is_manual:
+                grade.grade = new
             grade.needs_check = True
-        grade_change = {"old": old, "new": grade.grade, "is_manual": bool(grade.is_manual), "auto": new}
-    elif grade and result["capped"]:
-        grade.needs_check = True
+            grade_change = {"old": old, "new": grade.grade, "is_manual": bool(grade.is_manual), "auto": new}
 
     db.commit()
     return {
         "student_versions": V.session_versions(db, id),
+        "version_chosen": sorted(V.chosen_students(db, id)),
         "capped": result["capped"],
+        "dropped": result["dropped"],
+        "moved": result["moved"],
+        "wiped": result["wiped"],
         "grade_change": grade_change,
     }
 

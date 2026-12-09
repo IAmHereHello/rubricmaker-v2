@@ -116,14 +116,14 @@ def leerlingrapport(student_id: int, db: Session = Depends(get_db)):
             continue
         t = per_session.setdefault(score.session_id, {"scored": 0, "max": 0})
         t["scored"] += score.points
-        t["max"] += vl.max(score, question)
+        t["max"] += question.max_score
         if question.domain:
             d = domain_tot.setdefault(question.domain, {"scored": 0, "max": 0})
             d["scored"] += score.points
-            d["max"] += vl.max(score, question)
+            d["max"] += question.max_score
         lv = level_tot.setdefault(question.pyramid_level, {"scored": 0, "max": 0})
         lv["scored"] += score.points
-        lv["max"] += vl.max(score, question)
+        lv["max"] += question.max_score
 
     results = []
     for sid, tot in per_session.items():
@@ -168,7 +168,7 @@ def leerlingrapport(student_id: int, db: Session = Depends(get_db)):
                     continue
                 b = bucket.setdefault(key, {"scored": 0, "max": 0, "others": set()})
                 b["scored"] += score.points
-                b["max"] += vl.max(score, question)
+                b["max"] += question.max_score
                 if peer.id != student.id:
                     b["others"].add(peer.id)
 
@@ -201,9 +201,9 @@ def leerlingrapport(student_id: int, db: Session = Depends(get_db)):
         route = route_in(sid, student)
         version = vl.of(sid, student.id)
         goals = {}
-        for q in sorted(test.questions, key=lambda q: q.order):
-            goal = V.field(q, version, "learning_goal")
-            threshold = V.field(q, version, "learning_goal_threshold")
+        for q in V.questions_of(test, version):
+            goal = q.learning_goal
+            threshold = q.learning_goal_threshold
             if not goal or threshold is None:
                 continue
             if route not in (q.routes or []):

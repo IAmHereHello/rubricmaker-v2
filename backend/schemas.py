@@ -32,6 +32,7 @@ class TestCreate(BaseModel):
     name: str
 
 class TestUpdate(BaseModel):
+    version: Optional[str] = None   # versie whose normering changes (None/"A" = A)
     name: Optional[str] = None
     grading_method: Optional[str] = None
     grade_config: Optional[dict] = None
@@ -46,6 +47,7 @@ class TestOut(BaseModel):
     share_id: Optional[str] = None
     levels: Optional[List[str]] = None
     versions: Optional[List[str]] = None
+    version_grading: Optional[dict] = None
     model_config = {"from_attributes": True}
 
 
@@ -62,9 +64,10 @@ class QuestionCreate(BaseModel):
     pyramid_level: str  # "reproductie" | "verbinding" | "reflectie"
     learning_goal: Optional[str] = None
     learning_goal_threshold: Optional[int] = None
+    version: Optional[str] = None   # versie this vraag belongs to (None/"A" = A)
 
 class QuestionUpdate(BaseModel):
-    version: Optional[str] = None   # versie whose omschrijving/antwoord/punten/leerdoel change (None/"A" = A)
+    version: Optional[str] = None   # ignored: a vraag belongs to one versie (kept so older callers still work)
     order: Optional[int] = None
     description: Optional[str] = None
     answer: Optional[str] = None
@@ -87,8 +90,13 @@ class QuestionOut(BaseModel):
     pyramid_level: str
     learning_goal: Optional[str] = None
     learning_goal_threshold: Optional[int] = None
-    versions: Optional[dict] = None
+    version: Optional[str] = None
     model_config = {"from_attributes": True}
+
+    @field_validator('version', mode='before')
+    @classmethod
+    def default_version(cls, v):
+        return v or "A"
 
 class QuestionReorder(BaseModel):
     question_id: int
@@ -100,6 +108,7 @@ class QuestionReorder(BaseModel):
 class SessionCreate(BaseModel):
     test_id: int
     class_name: str
+    versions: Optional[List[str]] = None  # versies that occur in this nakijkronde (None = all)
     grading_mode: Literal["horizontal", "vertical"] = "horizontal"
 
 class SessionOut(BaseModel):
@@ -111,6 +120,7 @@ class SessionOut(BaseModel):
     dismissed_inhalers: List[int] = []
     grading_mode: str = "horizontal"
     stack_closed: bool = False
+    versions: Optional[List[str]] = None
     model_config = {"from_attributes": True}
 
     @field_validator('grading_mode', mode='before')
@@ -145,6 +155,8 @@ class SessionListOut(BaseModel):
     grading_mode: str = "horizontal"
     student_routes: Dict[int, str] = {}   # route per student in this session, where it differs from the current one
     student_versions: Dict[int, str] = {}  # versie per student where it is not A
+    versions: List[str] = ["A"]             # versies ticked for this nakijkronde
+    version_chosen: List[int] = []          # students whose versie was chosen (also A)
     # Grote opdracht
     is_opdracht: bool = False
     opdracht_done: bool = False
@@ -157,6 +169,7 @@ class SessionOrderUpdate(BaseModel):
 
 class StudentVersionUpdate(BaseModel):
     version: str
+    points: Literal["move", "wipe"] = "move"  # "punten overnemen" (per vraagnummer) or "punten wissen"
 
 class StudentRouteUpdate(BaseModel):
     route: Literal["oranje", "geel", "blauw"]
