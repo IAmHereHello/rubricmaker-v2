@@ -6,7 +6,7 @@ from ..database import get_db
 from ..models import Student
 from ..route_history import change_student_route
 from ..schemas import StudentCreate, StudentUpdate, StudentOut, StudentImport
-from .. import opdracht_logic, class_levels
+from .. import opdracht_logic, class_levels, orphan_sessions
 
 router = APIRouter(prefix="/students", tags=["students"])
 
@@ -49,6 +49,7 @@ def delete_class(class_name: str, db: Session = Depends(get_db)):
         db.delete(s)
     class_levels.delete(db, class_name)
     db.commit()
+    orphan_sessions.remove_empty_orphans(db, class_name)
     return {"deleted": count}
 
 
@@ -75,6 +76,8 @@ def delete_student(id: int, db: Session = Depends(get_db)):
     obj = db.query(Student).filter(Student.id == id).first()
     if not obj:
         raise HTTPException(404, "Student niet gevonden")
+    class_name = obj.class_name
     db.delete(obj)
     db.commit()
+    orphan_sessions.remove_empty_orphans(db, class_name)
     return {"ok": True}

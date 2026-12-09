@@ -94,6 +94,22 @@ def _backup_db(label):
 
 _migrate_db()
 
+
+def _remove_orphan_sessions():
+    """Clean up empty toetsafnames left behind by classes deleted before this was fixed."""
+    from .database import SessionLocal
+    from .orphan_sessions import remove_empty_orphans
+    db = SessionLocal()
+    try:
+        remove_empty_orphans(db)
+    except Exception as e:  # never block startup on cleanup
+        print(f"Orphan session cleanup skipped: {e}")
+    finally:
+        db.close()
+
+
+_remove_orphan_sessions()
+
 app = FastAPI(title="Rubricmaker API", version="1.0.0")
 
 app.add_middleware(
