@@ -4,13 +4,13 @@ import * as api from '../api.js'
 import RoutePicker from '../components/RoutePicker.jsx'
 import ClassEditDialog from '../components/ClassEditDialog.jsx'
 import ClassTransferDialog from '../components/ClassTransferDialog.jsx'
-import LevelPicker from '../components/LevelPicker.jsx'
-import { guessLevel, levelLabel } from '../utils/levels.js'
+import NewClassDialog, { classPopupNeeded } from '../components/NewClassDialog.jsx'
+import { levelLabel } from '../utils/levels.js'
 import { readJsonFile } from '../utils/shareFiles.js'
 
 const ROUTES = ['oranje', 'geel', 'blauw']
 const EMPTY = { name: '', class_name: '', route: 'oranje' }
-const IMPORT_EMPTY = { class_name: '', route: 'oranje', text: '', level: null, levelTouched: false }
+const IMPORT_EMPTY = { class_name: '', route: 'oranje', text: '' }
 
 function nowHHMM() {
   const d = new Date()
@@ -101,6 +101,11 @@ export default function Students() {
   // { class_name, route, items: [{ original, suffix, input, needsDisambig }], error? }
   const [importDisambig, setImportDisambig] = useState(null)
 
+  // { need, mode: 'import' | 'single', name? }: leerjaar popup for a new class
+  const [classPopup, setClassPopup] = useState(null)
+  // Level chosen in that popup, saved once the students are stored
+  const pendingLevel = useRef(null)
+
   // { base, suffix, input, error? }
   const [singleDisambig, setSingleDisambig] = useState(null)
 
@@ -165,6 +170,14 @@ export default function Students() {
       setError('Naam en klas zijn verplicht.'); return
     }
     const name = form.name.trim()
+    pendingLevel.current = null
+    const sameClass = editing !== 'new' && form.class_name.trim() === editing.class_name
+    const need = !sameClass && classPopupNeeded(form.class_name, classes, classLevels)
+    if (need) { setClassPopup({ need, mode: 'single', name }); return }
+    await continueSave(name)
+  }
+
+  async function continueSave(name, className = form.class_name) {
     const excludeId = editing !== 'new' ? editing.id : null
     const existing = buildExistingNames(students, excludeId)
 
@@ -172,7 +185,7 @@ export default function Students() {
       setSingleDisambig({ base: name, suffix: '', input: '' })
       return
     }
-    await doSave(name)
+    await doSave(name, className)
   }
 
   async function confirmSingleDisambig() {
@@ -195,14 +208,15 @@ export default function Students() {
     await doSave(resolved)
   }
 
-  async function doSave(name) {
+  async function doSave(name, className = form.class_name) {
     try {
-      const data = { ...form, name }
+      const data = { ...form, name, class_name: className.trim() }
       if (editing === 'new') {
         await api.createStudent(data)
       } else {
         await api.updateStudent(editing.id, data)
       }
+      await savePendingLevel(data.class_name)
       setEditing(null)
       await load()
     } catch { setError('Opslaan mislukt.') }
@@ -218,6 +232,34 @@ export default function Students() {
     const names = importForm.text.split('\n').map(n => n.trim()).filter(Boolean)
     if (!importForm.class_name.trim()) { setImportError('Klas is verplicht.'); return }
     if (names.length === 0) { setImportError('Voer minimaal één naam in.'); return }
+    pendingLevel.current = null
+    const need = classPopupNeeded(importForm.class_name, classes, classLevels)
+    if (need) { setClassPopup({ need, mode: 'import' }); return }
+    await continueImport(importForm.class_name.trim(), names)
+  }
+
+  // Popup answered: className may differ from what was typed ("2a" -> "2A")
+  async function confirmClassPopup(className, level) {
+    const { mode, name } = classPopup
+    setClassPopup(null)
+    pendingLevel.current = level ? { class_name: className, level } : null
+    if (mode === 'single') {
+      setForm(f => ({ ...f, class_name: className }))
+      await continueSave(name, className)
+    } else {
+      setImportForm(f => ({ ...f, class_name: className }))
+      const names = importForm.text.split('\n').map(n => n.trim()).filter(Boolean)
+      await continueImport(className, names)
+    }
+  }
+
+  async function savePendingLevel(class_name) {
+    const p = pendingLevel.current
+    pendingLevel.current = null
+    if (p && p.class_name === class_name) await api.setClassLevel(class_name, p.level)
+  }
+
+  async function continueImport(class_name, names) {
 
     const items = names.map(original => ({ original, suffix: '' }))
     const existing = buildExistingNames(students)
@@ -225,13 +267,13 @@ export default function Students() {
 
     if (conflicts.length > 0) {
       setImportDisambig({
-        class_name: importForm.class_name.trim(),
+        class_name,
         route: importForm.route,
         items: items.map((item, i) => ({ ...item, input: '', needsDisambig: conflicts.includes(i) }))
       })
       return
     }
-    await executeImport(importForm.class_name.trim(), importForm.route, items)
+    await executeImport(class_name, importForm.route, items)
   }
 
   async function confirmImportDisambig() {
@@ -267,8 +309,7 @@ export default function Students() {
     const names = items.map(item => resolvedName(item.original, item.suffix))
     try {
       await api.importStudents({ class_name, route, names })
-      const isNewClass = !students.some(s => s.class_name === class_name)
-      if (isNewClass && levelLabel(importForm.level)) await api.setClassLevel(class_name, importForm.level)
+      await savePendingLevel(class_name)
       setImportMode(false); setImportForm(IMPORT_EMPTY)
       await load()
     } catch { setImportError('Importeren mislukt.') }
@@ -321,16 +362,10 @@ export default function Students() {
               <label>Klas</label>
               <input
                 type="text" value={importForm.class_name}
-                onChange={e => setImportForm(f => ({ ...f, class_name: e.target.value, level: f.levelTouched ? f.level : guessLevel(e.target.value) }))}
+                onChange={e => setImportForm(f => ({ ...f, class_name: e.target.value }))}
                 style={{ width: 80 }}
               />
             </div>
-            {importForm.class_name.trim() && !classes.includes(importForm.class_name.trim()) && (
-              <div className="field">
-                <label>Leerjaar en niveau</label>
-                <LevelPicker compact value={importForm.level} onChange={level => setImportForm(f => ({ ...f, level, levelTouched: true }))} />
-              </div>
-            )}
             <div className="field">
               <label>Route</label>
               <select value={importForm.route} onChange={e => setImportForm(f => ({ ...f, route: e.target.value }))}>
@@ -506,6 +541,17 @@ export default function Students() {
             <button className="btn btn-secondary" onClick={() => setSingleDisambig(null)}>Terug</button>
           </div>
         </div>
+      )}
+
+      {classPopup && (
+        <NewClassDialog
+          need={classPopup.need}
+          classes={classes}
+          classLevels={classLevels}
+          confirmLabel={classPopup.mode === 'import' ? 'Opslaan en importeren' : 'Opslaan'}
+          onConfirm={confirmClassPopup}
+          onCancel={() => setClassPopup(null)}
+        />
       )}
 
       <input ref={colleagueFileRef} type="file" accept=".klas,application/json" style={{ display: 'none' }} onChange={chooseColleagueFile} />
