@@ -32,7 +32,7 @@ def grade_changes(db: DBSession, test: Test, method, grade_config, version=None)
         versions = session_versions(db, session.id)
         scores = {}
         for sc in db.query(Score).filter(Score.session_id == session.id).all():
-            scores.setdefault(sc.student_id, {})[sc.question_id] = {"points": sc.points, "excluded": sc.excluded}
+            scores.setdefault(sc.student_id, {})[sc.question_id] = {"points": sc.points, "excluded": sc.excluded, "checks": sc.checks}
         for g in grades:
             if versions.get(g.student_id, BASE) != version:
                 continue

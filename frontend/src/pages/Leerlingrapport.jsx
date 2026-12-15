@@ -211,6 +211,7 @@ function GoalList({ title, color, bg, mark, goals, empty }) {
             <strong><MathText text={g.name} /></strong>
             <div style={{ fontSize: 12, color: MUTED, marginTop: 2 }}>
               {g.test_name}{g.earlier_failed ? ' · eerder niet behaald' : ''}
+              {!g.achieved && g.missing?.length > 0 && <> · ontbrak: <MathText text={g.missing.join(', ')} /></>}
             </div>
           </div>
         ))

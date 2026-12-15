@@ -61,6 +61,8 @@ class Question(Base):
     share_key = Column(String, nullable=True)  # stable id of this vraag across shared copies of the rubric
     version = Column(String, nullable=True)    # versie this vraag belongs to ("B", "C" ...); null = versie A
     title = Column(String, nullable=True)      # vraagtitel, e.g. "1a"; null = derived from the omschrijving when shown
+    criteria = Column(JSON, nullable=True)     # voorwaarden [{name, required}] (see criteria.py); null = graded with points
+    criteria_thresholds = Column(JSON, nullable=True)  # {route: aantal andere voorwaarden nodig}
     versions = Column(JSON, nullable=True)     # legacy (before versies were separate): per-versie overrides, converted by _migrate_db
 
     test = relationship("Test", back_populates="questions")
@@ -145,6 +147,7 @@ class Score(Base):
     points = Column(Integer, nullable=True)  # null = not yet graded
     excluded = Column(Boolean, default=False)
     comment = Column(String, nullable=True)
+    checks = Column(JSON, nullable=True)    # voorwaarden: [bool per voorwaarde] | {"required_ok": false} | null (see criteria.py)
 
     session = relationship("Session", back_populates="scores")
     student = relationship("Student", back_populates="scores")

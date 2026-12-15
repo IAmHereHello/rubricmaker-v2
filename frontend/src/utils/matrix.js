@@ -3,6 +3,7 @@
 // pages/MatrixGrade.jsx for the screen.
 import { questionTitle } from './questionTitle.js'
 import { testVersions, testQuestions, BASE } from './versions.js'
+import { criteriaOf, requiredCount } from './criteria.js'
 
 export const ROUTES = ['oranje', 'geel', 'blauw']
 export const NVT_VALUES = ['-', 'x', 'nvt', 'n.v.t.', 'n.v.t', 'nvt.']
@@ -157,9 +158,10 @@ export function questionColumns(test) {
 // "0-3", or "A: 0-3 · B: 0-2" when versies differ
 export function allowedText(col, versions) {
   const shown = (versions || Object.keys(col.perVersion)).filter(v => col.perVersion[v])
-  const maxes = shown.map(v => col.perVersion[v].max_score)
-  if (new Set(maxes).size <= 1) return maxes.length ? `0-${maxes[0]}` : '—'
-  return shown.map(v => `${v}: 0-${col.perVersion[v].max_score}`).join(' · ')
+  const one = q => `0-${q.max_score}${criteriaOf(q) && requiredCount(q) ? ' (+f)' : ''}`
+  const texts = shown.map(v => one(col.perVersion[v]))
+  if (new Set(texts).size <= 1) return texts.length ? texts[0] : '—'
+  return shown.map((v, i) => `${v}: ${texts[i]}`).join(' · ')
 }
 
 // Does a pasted row look like a kopregel with vraagtitels? Returns a map
@@ -199,6 +201,13 @@ export function checkCell(raw, q, applicable) {
     return { value: null, level: 'error', msg: 'n.v.t. voor deze route' }
   }
   if (t === '') return { value: null, level: 'empty', msg: 'Nog niet ingevuld' }
+  // Voorwaarden-vraag: number of voorwaarden goed, "f" after it = a verplichte voorwaarde fout
+  if (criteriaOf(q) && /^\d+\s*f$/i.test(t)) {
+    const n = parseInt(t, 10)
+    if (!requiredCount(q)) return { value: null, level: 'error', msg: 'Deze vraag heeft geen verplichte voorwaarde' }
+    if (n >= q.max_score) return { value: null, level: 'error', msg: `Met f hoogstens ${q.max_score - 1}` }
+    return { value: n, fail: true, level: 'ok' }
+  }
   if (/^-\d/.test(t)) return { value: null, level: 'error', msg: 'Negatief getal' }
   if (/^\d+[.,]0*$/.test(t)) return checkCell(t.replace(/[.,]0*$/, ''), q, applicable)
   if (/^\d+[.,]\d+$/.test(t)) return { value: null, level: 'error', msg: 'Geen hele punten' }

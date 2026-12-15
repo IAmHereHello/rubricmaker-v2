@@ -30,6 +30,7 @@ from .models import (
 )
 from .route_history import effective_routes
 from . import versions as V
+from . import criteria as C
 
 RUBRIC_FORMAT = "rubricmaker-rubric"
 RESULTS_FORMAT = "rubricmaker-resultaten"
@@ -46,6 +47,7 @@ PYRAMID = ["reproductie", "verbinding", "reflectie"]
 QUESTION_FIELDS = [
     "description", "answer", "max_score", "routes", "domain",
     "pyramid_level", "learning_goal", "learning_goal_threshold", "title",
+    "criteria", "criteria_thresholds",
 ]
 FIELD_LABELS = {
     "description": "omschrijving",
@@ -57,6 +59,8 @@ FIELD_LABELS = {
     "learning_goal": "leerdoel",
     "learning_goal_threshold": "drempel leerdoel",
     "title": "vraagtitel",
+    "criteria": "voorwaarden",
+    "criteria_thresholds": "aantal voorwaarden per route",
 }
 # Fields that must be equal for a vraag to be compared between colleagues
 COMPARE_FIELDS = ["max_score", "pyramid_level", "domain", "learning_goal"]
@@ -135,6 +139,7 @@ def _question_dict(q):
         "learning_goal_threshold": q.learning_goal_threshold,
         "version": V.qversion(q),
         "title": q.title or None,
+        **C.fields(q),
     }
 
 
@@ -222,6 +227,13 @@ def validate_rubric(rubric):
         if q.get("pyramid_level") not in PYRAMID:
             q["pyramid_level"] = q.get("pyramid_level") or "reproductie"
         q["routes"] = [r for r in (q.get("routes") or []) if r in ROUTES]
+        crit = C.normalize(q.get("criteria") if isinstance(q.get("criteria"), list) else None)
+        q["criteria"] = crit or None
+        q["criteria_thresholds"] = C.clean_thresholds(crit, q.get("criteria_thresholds")
+                                                      if isinstance(q.get("criteria_thresholds"), dict) else None,
+                                                      q["routes"])
+        if crit:
+            q["max_score"] = len(crit)
     versions = [v for v in (rubric.get("versions") or []) if v in V.LETTERS]
     rubric["versions"] = sorted(set([V.BASE] + versions), key=V.LETTERS.index)
     _expand_legacy_versions(rubric)
@@ -294,6 +306,8 @@ def _new_question(test_id, rq, order):
         learning_goal_threshold=rq.get("learning_goal_threshold"),
         version=None if (rq.get("version") or V.BASE) == V.BASE else rq["version"],
         title=rq.get("title") or None,
+        criteria=rq.get("criteria") or None,
+        criteria_thresholds=rq.get("criteria_thresholds") or None,
     )
 
 
@@ -389,12 +403,12 @@ def compute_grade(route, questions, scores, method, grade_config, stars=0, versi
             return None
         goals = {}
         for q in applicable:
-            if not q.get("learning_goal") or q.get("learning_goal_threshold") is None:
+            if not C.is_goal(q):
                 continue
             goals.setdefault(q["learning_goal"], []).append(q)
         achieved = 0
         for qs in goals.values():
-            if all(counted(q) and scores[q["key"]]["points"] >= q["learning_goal_threshold"] for q in qs):
+            if all(counted(q) and C.passed(q, scores[q["key"]], route) for q in qs):
                 achieved += 1
         if achieved >= cfg.get("expert", 1e9):
             return "expert"
@@ -417,7 +431,7 @@ def _local_questions(db: DBSession, test_id):
     return [{
         "key": q.id, "max_score": q.max_score, "routes": q.routes or [],
         "learning_goal": q.learning_goal, "learning_goal_threshold": q.learning_goal_threshold,
-        "version": V.qversion(q),
+        "version": V.qversion(q), **C.fields(q),
     } for q in qs]
 
 
@@ -434,7 +448,7 @@ def _auto_grades(db: DBSession, test: Test):
         versions = V.session_versions(db, session.id)
         scores = {}
         for sc in db.query(Score).filter(Score.session_id == session.id).all():
-            scores.setdefault(sc.student_id, {})[sc.question_id] = {"points": sc.points, "excluded": sc.excluded}
+            scores.setdefault(sc.student_id, {})[sc.question_id] = {"points": sc.points, "excluded": sc.excluded, "checks": sc.checks}
         for g in grades:
             route = routes.get(g.student_id)
             if route is None:
@@ -453,7 +467,11 @@ def _norm(value):
     if value == "":
         return None
     if isinstance(value, list):
+        if any(isinstance(x, dict) for x in value):
+            return json.dumps(value, sort_keys=True)
         return sorted(value)
+    if isinstance(value, dict):
+        return json.dumps(value, sort_keys=True)
     return value
 
 
@@ -661,6 +679,10 @@ def _apply_questions(db: DBSession, test: Test, rubric, items, accept, effects):
             lq.learning_goal = rq.get("learning_goal") or None
             lq.learning_goal_threshold = rq.get("learning_goal_threshold")
             lq.title = rq.get("title") or None
+            old_crit = C.criteria(lq)
+            lq.criteria = rq.get("criteria") or None
+            lq.criteria_thresholds = rq.get("criteria_thresholds") or None
+            effects["capped"].update(C.remap_scores(db, lq, old_crit, C.criteria(lq)))
     db.flush()
     for lq in list(local.values()):
         if lq.id is not None:
@@ -982,7 +1004,7 @@ def results_data(db: DBSession, test: Test, shuffle=True, labels_wanted=None):
             grades = {g.student_id: g for g in db.query(StudentGrade).filter(StudentGrade.session_id == session.id).all()}
             qdicts = [{"key": q.id, "max_score": q.max_score, "routes": q.routes or [],
                        "learning_goal": q.learning_goal, "learning_goal_threshold": q.learning_goal_threshold,
-                       "version": V.qversion(q)}
+                       "version": V.qversion(q), **C.fields(q)}
                       for q in questions]
             for s in students:
                 route = routes[s.id]
@@ -999,7 +1021,7 @@ def results_data(db: DBSession, test: Test, shuffle=True, labels_wanted=None):
                 g = grades.get(s.id)
                 grade = g.grade if g else compute_grade(
                     route, qdicts,
-                    {qid: {"points": sc.points, "excluded": sc.excluded} for qid, sc in own.items()},
+                    {qid: {"points": sc.points, "excluded": sc.excluded, "checks": sc.checks} for qid, sc in own.items()},
                     *V.grading_of(test, version), 0, version,
                 )
                 rows.append({

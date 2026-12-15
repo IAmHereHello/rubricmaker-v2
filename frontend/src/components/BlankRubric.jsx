@@ -1,3 +1,4 @@
+import { criteriaOf } from '../utils/criteria.js'
 import RouteBadge from './RouteBadge.jsx'
 import { GoalRequirement } from './LearningGoals.jsx'
 import MathText from './MathText.jsx'
@@ -11,6 +12,7 @@ import { testQuestions } from '../utils/versions.js'
 // or blank (Naam and Klas written by hand). Every tick box carries `data-omr`, so
 // its position can be stored when the PDF is made and read back from a scan.
 // Toets:          data-omr="q:<question id>:<points>"
+//                 voorwaarden: data-omr="v:<question id>:<index>" (one vakje per voorwaarde, vinkje = goed)
 // Grote opdracht: data-omr="c:<criterion id>:<level>"; the whole cell has
 //                 data-omr-cell with the same key (for marker highlighting).
 
@@ -128,6 +130,7 @@ export function BlankToetsRubric({ test, route, student, version, showAnswers = 
       <Header kind="Toets" test={test} route={route} student={student} version={version} />
       <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 8 }}>
         Kruis per opgave één hokje aan met het aantal punten. Vergist? Kleur het foute hokje helemaal zwart en kruis het goede aan.
+        {questions.some(q => criteriaOf(q)) && ' Bij voorwaarden: zet een kruisje bij elke voorwaarde die goed is (* = verplicht).'}
       </div>
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, marginBottom: 14 }}>
         <thead>
@@ -143,7 +146,7 @@ export function BlankToetsRubric({ test, route, student, version, showAnswers = 
             <tr key={q.id} data-pdf-block style={{ borderBottom: '1px solid #e5e7eb', verticalAlign: 'middle' }}>
               <td style={{ padding: '9px 10px' }}>
                 <div style={{ fontWeight: 600 }}>{q.title && <span>{q.title}. </span>}<MathText text={q.description} /></div>
-                {showGoals && <GoalRequirement question={q} />}
+                {showGoals && <GoalRequirement question={q} route={route} />}
                 {showAnswers && q.answer && (
                   <div style={{ fontSize: 11, color: '#374151', marginTop: 3, whiteSpace: 'pre-wrap' }}>
                     <span style={{ fontWeight: 600 }}>Antwoord: </span><MathText text={q.answer} />
@@ -153,11 +156,22 @@ export function BlankToetsRubric({ test, route, student, version, showAnswers = 
               <td style={{ padding: '9px 10px', color: '#6b7280' }}>{q.domain || '—'}</td>
               <td style={{ padding: '9px 10px', color: '#6b7280' }}>{LEVEL_LABELS[q.pyramid_level] || q.pyramid_level || '—'}</td>
               <td style={{ padding: '9px 10px' }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {Array.from({ length: (q.max_score || 0) + 1 }, (_, p) => (
-                    <TickBox key={p} omr={`q:${q.id}:${p}`} label={p} />
-                  ))}
-                </div>
+                {criteriaOf(q) ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }} data-criteria-boxes>
+                    {q.criteria.map((c, i) => (
+                      <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
+                        <TickBox omr={`v:${q.id}:${i}`} label="" />
+                        <span><MathText text={c.name} />{c.required ? ' *' : ''}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {Array.from({ length: (q.max_score || 0) + 1 }, (_, p) => (
+                      <TickBox key={p} omr={`q:${q.id}:${p}`} label={p} />
+                    ))}
+                  </div>
+                )}
               </td>
             </tr>
           ))}

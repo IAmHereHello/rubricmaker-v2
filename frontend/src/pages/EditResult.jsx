@@ -20,6 +20,7 @@ import {
   withSessionRoutes,
 } from '../utils/gradingLogic.js'
 import StudentComment from '../components/StudentComment.jsx'
+import { criteriaOf, parseCriteriaValue, isGoalQuestion, questionPassed, hasRequiredFail } from '../utils/criteria.js'
 
 const GRADE_OPTIONS = [
   { value: 'expert',          label: 'Expert' },
@@ -34,6 +35,19 @@ function parsePoints(text, max) {
   if (text.trim() === '') return null
   const n = Number(text)
   return Number.isInteger(n) && n >= 0 && n <= max ? n : undefined
+}
+
+// A voorwaarden-vraag: vakjes (checks) or a count typed like "3" / "2f" (verplichte fout).
+// Returns { value, checks } with value undefined when invalid.
+function parseCriteria(q, d) {
+  if (Array.isArray(d.checks)) {
+    if (d.checks.some(v => v === null || v === undefined)) return { value: undefined, checks: d.checks }
+    return { value: d.checks.filter(Boolean).length, checks: d.checks }
+  }
+  if (d.points.trim() === '') return { value: null, checks: null }
+  const p = parseCriteriaValue(q, d.points)
+  if (!p) return { value: undefined, checks: null }
+  return { value: p.points, checks: p.fail ? { required_ok: false } : null }
 }
 
 // Edit one student's scores after grading, followed by the controleronde for that student.
@@ -78,8 +92,9 @@ export default function EditResult() {
         for (const q of t.allQuestions) {
           const s = byQ[q.id]
           d[q.id] = {
-            points: s && !s.excluded && s.points !== null ? String(s.points) : '',
+            points: s && !s.excluded && s.points !== null ? String(s.points) + (hasRequiredFail(s.checks) ? 'f' : '') : '',
             comment: s?.comment || '',
+            checks: criteriaOf(q) && s && !s.excluded && Array.isArray(s.checks) ? [...s.checks] : null,
           }
         }
         const g = grades.find(x => x.student_id === sid) ?? null
@@ -106,8 +121,12 @@ export default function EditResult() {
     if (!test || !student) return []
     return test.questions.map((q, i) => {
       const applicable = isApplicableForQuestion(student, q)
-      const d = draft[q.id] || { points: '', comment: '' }
-      return { q, nr: i + 1, applicable, ...d, value: applicable ? parsePoints(d.points, q.max_score) : null }
+      const d = draft[q.id] || { points: '', comment: '', checks: null }
+      if (criteriaOf(q)) {
+        const p = applicable ? parseCriteria(q, d) : { value: null, checks: null }
+        return { q, nr: i + 1, applicable, ...d, value: p.value, scoreChecks: p.checks }
+      }
+      return { q, nr: i + 1, applicable, ...d, value: applicable ? parsePoints(d.points, q.max_score) : null, scoreChecks: null }
     })
   }, [test, student, draft])
 
@@ -117,7 +136,7 @@ export default function EditResult() {
   const draftScoreMap = useMemo(() => {
     const m = {}
     for (const r of rows) {
-      m[`${r.q.id}-${sid}`] = { points: r.applicable && r.value !== undefined ? r.value : null, excluded: !r.applicable }
+      m[`${r.q.id}-${sid}`] = { points: r.applicable && r.value !== undefined ? r.value : null, excluded: !r.applicable, checks: r.scoreChecks }
     }
     return m
   }, [rows, sid])
@@ -146,12 +165,12 @@ export default function EditResult() {
     if (!test || !student || test.grading_method !== 'goals') return null
     const groups = {}
     for (const r of rows) {
-      if (!r.applicable || !r.q.learning_goal || r.q.learning_goal_threshold == null) continue
+      if (!r.applicable || !isGoalQuestion(r.q)) continue
       ;(groups[r.q.learning_goal] ||= []).push(r)
     }
     return Object.entries(groups).map(([name, rs]) => ({
       name,
-      achieved: rs.every(r => typeof r.value === 'number' && r.value >= r.q.learning_goal_threshold),
+      achieved: rs.every(r => typeof r.value === 'number' && questionPassed(r.q, { points: r.value, checks: r.scoreChecks }, student.route)),
     }))
   }, [test, student, rows])
 
@@ -174,10 +193,12 @@ export default function EditResult() {
       to.forEach((q, i) => {
         const old = from[i] ? d[from[i].id] : null
         if (mode === 'move' && old) {
-          const n = old.points === '' ? '' : String(Math.min(Number(old.points), q.max_score))
-          out[q.id] = { points: Number.isNaN(Number(n)) ? old.points : n, comment: old.comment }
+          const sameChecks = Array.isArray(old.checks) && criteriaOf(q) && criteriaOf(q).length === old.checks.length
+          const pts = Array.isArray(old.checks) ? String(old.checks.filter(Boolean).length) : old.points
+          const n = pts === '' ? '' : String(Math.min(parseInt(pts, 10), q.max_score))
+          out[q.id] = { points: Number.isNaN(Number(n)) ? pts : n, comment: old.comment, checks: sameChecks ? old.checks : null }
         } else {
-          out[q.id] = { points: '', comment: '' }
+          out[q.id] = { points: '', comment: '', checks: null }
         }
       })
       return out
@@ -217,11 +238,13 @@ export default function EditResult() {
         const prev = saved[r.q.id]
         const comment = r.comment.trim() || null
         if (r.applicable) {
-          const unchanged = prev && !prev.excluded && prev.points === r.value && (prev.comment || null) === comment
+          const sameChecks = !criteriaOf(r.q) || JSON.stringify(prev?.checks ?? null) === JSON.stringify(r.scoreChecks ?? null)
+          const unchanged = prev && !prev.excluded && prev.points === r.value && (prev.comment || null) === comment && sameChecks
           if (unchanged || (!prev && r.value === null && !comment)) continue
           await api.upsertScore({
             session_id: Number(id), student_id: sid, question_id: r.q.id,
             points: r.value, excluded: false, comment,
+            ...(criteriaOf(r.q) ? { checks: r.scoreChecks } : {}),
           })
         } else if (prev && !prev.excluded) {
           // Route changed: keep the points but stop counting them
@@ -289,7 +312,8 @@ export default function EditResult() {
           <tbody>
             {rows.map(r => {
               const prev = saved[r.q.id]
-              const changed = r.applicable && (prev && !prev.excluded ? prev.points : null) !== r.value
+              const changed = r.applicable && ((prev && !prev.excluded ? prev.points : null) !== r.value
+                || (criteriaOf(r.q) && JSON.stringify(prev && !prev.excluded ? prev.checks ?? null : null) !== JSON.stringify(r.scoreChecks ?? null)))
               return (
                 <tr key={r.q.id} style={{ borderTop: '1px solid #eef0f4', background: changed ? '#fffbea' : undefined }}>
                   <td style={cell}><QuestionName nr={r.nr} q={r.q} /></td>
@@ -297,7 +321,11 @@ export default function EditResult() {
                   <td style={cell}>{pyramidLabel(r.q.pyramid_level)}</td>
                   <td style={{ ...cell, textAlign: 'right', color: '#888' }}>{r.q.max_score}</td>
                   <td style={{ ...cell, textAlign: 'right' }}>
-                    {r.applicable ? (
+                    {r.applicable && criteriaOf(r.q) ? (
+                      <CriteriaEdit q={r.q} row={r}
+                        onChecks={c => setField(r.q.id, 'checks', c)}
+                        onPoints={v => setField(r.q.id, 'points', v)} />
+                    ) : r.applicable ? (
                       <input
                         type="number" min={0} max={r.q.max_score}
                         value={r.points}
@@ -346,7 +374,7 @@ export default function EditResult() {
       )}
       {invalid && (
         <div className="alert alert-error" style={{ marginTop: 12 }}>
-          Een score is ongeldig. Vul een heel getal in tussen 0 en het maximum.
+          Een score is ongeldig. Vul een heel getal in tussen 0 en het maximum (bij voorwaarden mag een f erachter: verplichte fout), of vink elke voorwaarde aan of uit.
         </div>
       )}
 
@@ -464,6 +492,32 @@ export default function EditResult() {
           {saving ? 'Opslaan…' : 'Opslaan ✓'}
         </button>
       </div>
+    </div>
+  )
+}
+
+// Vakjes per voorwaarde; a score that was pasted as a count is shown as text ("3" or "2f").
+function CriteriaEdit({ q, row, onChecks, onPoints }) {
+  const crit = criteriaOf(q)
+  if (!Array.isArray(row.checks)) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+        <input type="text" value={row.points} onChange={e => onPoints(e.target.value)} placeholder="bv. 3 of 2f"
+          style={{ width: 70, textAlign: 'right', borderColor: row.value === undefined ? '#c0392b' : undefined }} />
+        <button type="button" style={{ fontSize: 11, padding: 0, background: "none", border: "none", color: "#1a6ecc", cursor: "pointer" }}
+          onClick={() => onChecks(crit.map(() => false))}>Per voorwaarde</button>
+      </div>
+    )
+  }
+  return (
+    <div data-criteria-edit style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, textAlign: 'left' }}>
+      {crit.map((c, i) => (
+        <label key={i} style={{ fontSize: 12, display: 'flex', gap: 4, alignItems: 'center', color: row.checks[i] == null ? '#c07000' : undefined }}>
+          <input type="checkbox" checked={!!row.checks[i]}
+            onChange={e => onChecks(row.checks.map((v, j) => (j === i ? e.target.checked : v)))} />
+          <MathText text={c.name} />{c.required ? ' *' : ''}{row.checks[i] == null ? ' (nog nakijken)' : ''}
+        </label>
+      ))}
     </div>
   )
 }

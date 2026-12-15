@@ -1,5 +1,5 @@
 from pydantic import BaseModel, field_validator
-from typing import Optional, List, Literal, Dict
+from typing import Optional, List, Literal, Dict, Any
 from datetime import datetime
 
 
@@ -66,6 +66,8 @@ class QuestionCreate(BaseModel):
     learning_goal_threshold: Optional[int] = None
     version: Optional[str] = None   # versie this vraag belongs to (None/"A" = A)
     title: Optional[str] = None     # vraagtitel, e.g. "1a" (None = derived from the omschrijving)
+    criteria: Optional[List[dict]] = None            # voorwaarden (see criteria.py)
+    criteria_thresholds: Optional[Dict[str, int]] = None
 
 class QuestionUpdate(BaseModel):
     version: Optional[str] = None   # ignored: a vraag belongs to one versie (kept so older callers still work)
@@ -79,6 +81,8 @@ class QuestionUpdate(BaseModel):
     learning_goal: Optional[str] = None
     learning_goal_threshold: Optional[int] = None
     title: Optional[str] = None
+    criteria: Optional[List[dict]] = None
+    criteria_thresholds: Optional[Dict[str, int]] = None
 
 class QuestionOut(BaseModel):
     id: int
@@ -94,6 +98,8 @@ class QuestionOut(BaseModel):
     learning_goal_threshold: Optional[int] = None
     version: Optional[str] = None
     title: Optional[str] = None
+    criteria: Optional[List[dict]] = None
+    criteria_thresholds: Optional[Dict[str, int]] = None
     model_config = {"from_attributes": True}
 
     @field_validator('version', mode='before')
@@ -193,6 +199,7 @@ class ScoreUpsert(BaseModel):
     points: Optional[int] = None
     excluded: bool = False
     comment: Optional[str] = None
+    checks: Optional[Any] = None   # voorwaarden (see criteria.py); left out = keep
 
 class ScoreOut(BaseModel):
     id: int
@@ -202,6 +209,7 @@ class ScoreOut(BaseModel):
     points: Optional[int]
     excluded: bool
     comment: Optional[str] = None
+    checks: Optional[Any] = None
     model_config = {"from_attributes": True}
 
 
@@ -256,6 +264,7 @@ class MatrixRow(BaseModel):
     route: Optional[str] = None
     version: Optional[str] = None
     scores: Dict[str, Optional[int]] = {}   # vraag id -> points (None = not filled in yet)
+    required_fail: List[str] = []           # voorwaarden-vragen (ids) pasted with "f": a verplichte voorwaarde fout
     comment: Optional[str] = None
 
 class MatrixSave(BaseModel):

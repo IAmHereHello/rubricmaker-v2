@@ -1,5 +1,6 @@
 import RouteBadge from './RouteBadge.jsx'
-import { GoalRequirement, GoalSummary } from './LearningGoals.jsx'
+import { GoalRequirement, GoalSummary, CriteriaChecks } from './LearningGoals.jsx'
+import { isGoalQuestion, questionPassed } from '../utils/criteria.js'
 import { LEVEL_LABELS } from '../constants.js'
 import { STAR_VALUE, isCijferGrade, gradeLabel, formatCijferFormula, formatCijfer, displayCijfer, learningGoalResults, gradeExplanation } from '../utils/gradingLogic.js'
 import MathText from './MathText.jsx'
@@ -57,7 +58,7 @@ export default function StudentRubric({ student, test: fullTest, session, questi
     ? displayCijfer(test, totalScored, totalMax, grade?.grade, grade?.stars)
     : null
 
-  const goals = learningGoalResults(questions, scores, student.id, student.version)
+  const goals = learningGoalResults(questions, scores, student.id, student.version, student.route)
   const goalsAchieved = goals.filter(g => g.achieved).length
   const goalsTotal = goals.length
 
@@ -160,13 +161,14 @@ export default function StudentRubric({ student, test: fullTest, session, questi
         <tbody>
           {applicable.map(q => {
             const sc = scores[`${student.id}|${q.id}`]
-            const isGoal = !!q.learning_goal && q.learning_goal_threshold != null
-            const passed = isGoal && sc && sc.points !== null && sc.points >= q.learning_goal_threshold
+            const isGoal = isGoalQuestion(q)
+            const passed = isGoal && questionPassed(q, sc, student.route)
             return (
               <tr key={q.id} data-pdf-block style={{ borderBottom: '1px solid #e5e7eb', verticalAlign: 'top' }}>
                 <td style={{ padding: '8px 10px' }}>
                   <div style={{ fontWeight: 600 }}>{q.title && <span>{q.title}. </span>}<MathText text={q.description} /></div>
-                  <GoalRequirement question={q} />
+                  <GoalRequirement question={q} route={student.route} />
+                  <CriteriaChecks question={q} score={sc} />
                   {sc?.comment && (
                     <div style={{ fontSize: 11, color: '#9ca3af', fontStyle: 'italic', marginTop: 3 }}>
                       {sc.comment}
@@ -214,7 +216,7 @@ export default function StudentRubric({ student, test: fullTest, session, questi
             </strong>{' '}leerdoelen behaald
           </div>
         </div>
-        <GoalSummary goals={goals} showTitle={false} />
+        <GoalSummary goals={goals} route={student.route} showTitle={false} />
         {explanationBlock}
       </div>
     )}
