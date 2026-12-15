@@ -9,6 +9,7 @@ from ..models import SessionStudentRoute, SessionStudentComment
 from ..route_history import change_student_route, session_route_overrides
 from ..schemas import SessionCreate, SessionOut, SessionListOut, SessionOrderUpdate, SessionModeUpdate, InhalerDismissBody, StudentRouteUpdate, StudentVersionUpdate, MatrixSave, StudentCommentUpdate
 from .. import versions as V
+from .. import criteria as C
 from ..sharing import _local_questions, compute_grade
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -165,6 +166,7 @@ def get_session(id: int, db: DBSession = Depends(get_db)):
                 "question_id": s.question_id,
                 "points": s.points,
                 "excluded": s.excluded,
+                "checks": s.checks,
             }
             for s in scores
         ],
@@ -275,7 +277,7 @@ def switch_student_version(id: int, student_id: int, body: StudentVersionUpdate,
             db.delete(grade)
         else:
             route = session_route_overrides(db, id).get(student.id, student.route)
-            scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded}
+            scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded, "checks": sc.checks}
                       for sc in db.query(Score).filter(Score.session_id == id, Score.student_id == student_id)}
             method, config = V.grading_of(test, body.version)
             new = compute_grade(route, _local_questions(db, test.id), scores, method, config,
@@ -459,6 +461,7 @@ def save_matrix(id: int, body: MatrixSave, db: DBSession = Depends(get_db)):
                 db.delete(sc)
                 changed = True
         given = {int(k): v for k, v in (row.scores or {}).items()}
+        failed = {int(k) for k in (row.required_fail or [])}
         for q in qs:
             sc = existing.get(q.id)
             if route not in (q.routes or []):
@@ -471,6 +474,10 @@ def save_matrix(id: int, body: MatrixSave, db: DBSession = Depends(get_db)):
             val = given.get(q.id)
             if val is not None and (val < 0 or val > q.max_score):
                 raise HTTPException(400, f"{student.name}: {val} past niet bij een vraag van max. {q.max_score}.")
+            crit = C.criteria(q)
+            fail = q.id in failed and bool(crit)
+            if fail and (not any(c["required"] for c in crit) or (val is not None and val >= q.max_score)):
+                raise HTTPException(400, f"{student.name}: {val}f past niet bij deze vraag.")
             if val is None:
                 if sc is not None and (sc.points is not None or sc.excluded):
                     changed = True
@@ -480,13 +487,19 @@ def save_matrix(id: int, body: MatrixSave, db: DBSession = Depends(get_db)):
                     else:
                         db.delete(sc)
                 continue
+            new_checks = ({"required_ok": False} if fail else None) if crit else None
             if sc is None:
-                db.add(Score(session_id=id, student_id=student.id, question_id=q.id, points=val, excluded=False))
+                db.add(Score(session_id=id, student_id=student.id, question_id=q.id, points=val, excluded=False,
+                             checks=new_checks))
                 changed = True
-            elif sc.points != val or sc.excluded:
-                sc.points = val
-                sc.excluded = False
-                changed = True
+            else:
+                keep = not crit or (sc.points == val and _same_required(crit, sc.checks, not fail))
+                if sc.points != val or sc.excluded or not keep:
+                    if not keep:
+                        sc.checks = new_checks
+                    sc.points = val
+                    sc.excluded = False
+                    changed = True
         if row.comment is not None:
             _set_comment(db, id, student.id, row.comment)
         if student.id not in order:
@@ -503,7 +516,7 @@ def save_matrix(id: int, body: MatrixSave, db: DBSession = Depends(get_db)):
             continue
         if questions_all is None:
             questions_all = _local_questions(db, test.id)
-        scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded}
+        scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded, "checks": sc.checks}
                   for sc in db.query(Score).filter(Score.session_id == id, Score.student_id == sid)}
         method, config = V.grading_of(test, version)
         new = compute_grade(route, questions_all, scores, method, config, grade.stars or 0, version)
@@ -522,3 +535,12 @@ def save_matrix(id: int, body: MatrixSave, db: DBSession = Depends(get_db)):
     obj.stack_closed = True
     db.commit()
     return get_session(id, db)
+
+
+def _same_required(crit, checks, required_ok):
+    """Stored vakjes/flag of a voorwaarden-vraag agree with a pasted "verplichte goed" (or "f")."""
+    if isinstance(checks, list) and len(checks) == len(crit):
+        ok = all(checks[i] for i, c in enumerate(crit) if c["required"])
+    else:
+        ok = not (isinstance(checks, dict) and checks.get("required_ok") is False)
+    return ok == required_ok

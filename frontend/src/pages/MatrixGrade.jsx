@@ -1,3 +1,4 @@
+import { criteriaOf } from '../utils/criteria.js'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import * as api from '../api.js'
@@ -209,16 +210,18 @@ export default function MatrixGrade() {
       let empty = 0
       const payload = send.map(r => {
         const scores = {}
+        const requiredFail = []
         for (const col of columns) {
           const q = rowQuestion(col, r)
           if (!q || !(q.routes || []).includes(r.route)) continue
           const c = checkCell(r.cells[col.idx], q, true)
           scores[q.id] = c.level === 'ok' ? c.value : null
+          if (c.level === 'ok' && c.fail) requiredFail.push(String(q.id))
           if (c.level === 'empty') empty++
         }
         const st = byId[r.studentId]
         return { student_id: r.studentId, route: r.route !== st?.route ? r.route : null,
-          version: versions ? (r.version || BASE) : null, scores, comment: r.comment || '' }
+          version: versions ? (r.version || BASE) : null, scores, required_fail: requiredFail, comment: r.comment || '' }
       })
       await api.saveMatrix(id, { rows: payload, remove: remove.map(x => x.id) })
       if (empty === 0 && send.length > 0) {
@@ -315,6 +318,12 @@ export default function MatrixGrade() {
         </div>
       )}
 
+      {columns.some(c => Object.values(c.perVersion).some(q => criteriaOf(q))) && (
+        <div className="text-muted" style={{ fontSize: 12.5, margin: '6px 0' }} data-matrix-criteria-hint>
+          Vragen met voorwaarden: vul het aantal goede voorwaarden in. Was een verplichte voorwaarde fout, zet er een f achter (bijv. 2f).
+          Welke voorwaarde ontbrak zie je dan niet op het rapport; kijk de vraag daarvoor met vakjes na.
+        </div>
+      )}
       <div className="matrix-scroll">
         <table className="matrix-table">
           <thead>
@@ -450,7 +459,9 @@ function initialRows(sess, test, klas, scoreList) {
     for (const col of cols) {
       const q = col.perVersion[version]
       const sc = q && scores[`${q.id}-${sid}`]
-      if (sc && !sc.excluded && sc.points !== null && sc.points !== undefined) cells[col.idx] = String(sc.points)
+      if (sc && !sc.excluded && sc.points !== null && sc.points !== undefined) {
+        cells[col.idx] = String(sc.points) + (questionFailed(q, sc) ? 'f' : '')
+      }
     }
     rows.push({ key: newKey(), pasted: st.name, studentId: sid, sure: true, manual: true, skip: false,
       route: st.route, version, cells, comment: (sess.student_comments || {})[sid] || '' })
@@ -458,4 +469,12 @@ function initialRows(sess, test, klas, scoreList) {
   const total = Math.max(klas.length + 2, rows.length + 3)
   while (rows.length < total) rows.push(emptyRow())
   return rows
+}
+
+// A voorwaarden-vraag whose verplichte voorwaarde was fout: shown as "2f" in the matrix
+function questionFailed(q, sc) {
+  const crit = criteriaOf(q)
+  if (!crit) return false
+  if (Array.isArray(sc.checks) && sc.checks.length === crit.length) return crit.some((c, i) => c.required && sc.checks[i] === false)
+  return !!sc.checks && sc.checks.required_ok === false
 }

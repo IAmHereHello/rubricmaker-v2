@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from .. import opdracht_logic
 from .. import versions as V
+from .. import criteria as C
 from ..database import get_db
 from ..models import (
     Student, Score, Question, Session as SessionModel, Test, StudentGrade,
@@ -201,22 +202,25 @@ def leerlingrapport(student_id: int, db: Session = Depends(get_db)):
         route = route_in(sid, student)
         version = vl.of(sid, student.id)
         goals = {}
+        missing = {}
         for q in V.questions_of(test, version):
             goal = q.learning_goal
-            threshold = q.learning_goal_threshold
-            if not goal or threshold is None:
+            if not C.is_goal(q):
                 continue
             if route not in (q.routes or []):
                 continue
             sc = own_scores.get((sid, q.id))
             if sc is not None and sc.excluded:
                 continue
-            passed = sc is not None and sc.points is not None and sc.points >= threshold
+            passed = C.passed(q, sc, route)
             goals.setdefault(goal, []).append(passed)
+            if not passed:
+                missing.setdefault(goal, []).extend(C.missing_names(q, sc))
         for name, passed_list in goals.items():
             attempts.append({
                 "name": name,
                 "achieved": all(passed_list),
+                "missing": missing.get(name, []),
                 "test_name": test.name,
                 "date": _iso(sess.created_at),
             })

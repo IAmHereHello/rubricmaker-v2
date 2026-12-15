@@ -12,6 +12,7 @@ from .. import opdracht_logic
 from ..class_levels import clean_labels
 from .. import regrade
 from .. import versions as V
+from .. import criteria as C
 from ..models import Score, StudentGrade, SessionStudentVersion, Student
 from pydantic import BaseModel
 from typing import Optional
@@ -46,6 +47,7 @@ def _serialize_test(t: Test) -> dict:
                     "learning_goal_threshold": q.learning_goal_threshold,
                     "version": V.qversion(q),
                     "title": q.title,
+                    **C.fields(q),
                 }
                 for q in t.questions
             ],

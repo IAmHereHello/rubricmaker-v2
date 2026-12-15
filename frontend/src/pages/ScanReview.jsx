@@ -1,3 +1,4 @@
+import { criteriaOf } from '../utils/criteria.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api.js'
@@ -10,7 +11,7 @@ import BackButton from '../components/BackButton.jsx'
 import { readPage } from '../utils/scanReader.js'
 import { LEVELS, LEVEL_BY_KEY } from '../utils/opdracht.js'
 import {
-  NEW, missingOf, isDone, rubricChanges, emptyReadings, createTargetSession, saveStep, existingValues, summarize, counts,
+  NEW, missingOf, isDone, rubricChanges, emptyReadings, createTargetSession, saveStep, existingValues, summarize, counts, readPoints,
   routesOf, routeRows, missingRequired,
 } from '../utils/scanImportLogic.js'
 
@@ -591,7 +592,7 @@ function PointRows({ test, step, route, existing, onValue, onActive, onDone, cur
     const t = setTimeout(() => { refs.current[0]?.focus(); refs.current[0]?.select() }, 50)
     return () => clearTimeout(t)
   }, [curKey])
-  const total = rows.reduce((n, { q }) => n + (step.items[q.id]?.value ?? 0), 0)
+  const total = rows.reduce((n, { q }) => n + (readPoints(step.items[q.id]?.value) ?? 0), 0)
   const max = rows.reduce((n, { q }) => n + q.max_score, 0)
   return (
     <>
@@ -599,7 +600,8 @@ function PointRows({ test, step, route, existing, onValue, onActive, onDone, cur
         <tbody>
           {rows.map(({ q, n, onSheet }, i) => {
             const it = step.items[q.id] || { value: null, status: 'empty', reason: onSheet ? null : 'Staat niet op dit blad: vul zelf in' }
-            const over = it.value != null && it.value > q.max_score
+            const crit = criteriaOf(q)
+            const over = it.value != null && (crit ? !Array.isArray(it.value) || it.value.length !== crit.length : Array.isArray(it.value) || it.value > q.max_score)
             const status = over ? 'check' : it.edited ? 'ok' : it.status
             const now = existing?.[q.id]
             return (
@@ -608,9 +610,16 @@ function PointRows({ test, step, route, existing, onValue, onActive, onDone, cur
                 <td style={{ padding: '6px 4px' }}>
                   <MathText text={q.description} />
                   {it.reason && status !== 'ok' && <div style={{ fontSize: 11, color: '#9a3412' }}>{it.reason}</div>}
-                  {over && <div style={{ fontSize: 11, color: '#9a3412' }}>Hoger dan het maximum</div>}
+                  {over && <div style={{ fontSize: 11, color: '#9a3412' }}>{crit ? 'Past niet bij de voorwaarden van nu: vink zelf aan' : 'Hoger dan het maximum'}</div>}
                 </td>
                 <td style={{ padding: '6px 4px', whiteSpace: 'nowrap' }}>
+                  {crit ? (
+                    <ScanChecks q={q} value={Array.isArray(it.value) && it.value.length === crit.length ? it.value : null}
+                      inputRef={el => { refs.current[i] = el }}
+                      onFocus={() => onActive(String(q.id))}
+                      onChange={v => onValue(q.id, v)}
+                      onNext={() => { if (i < rows.length - 1) { refs.current[i + 1]?.focus() } else onDone() }} />
+                  ) : (<>
                   <input
                     ref={el => { refs.current[i] = el }}
                     type="number" min={0} max={q.max_score} step={1}
@@ -630,9 +639,10 @@ function PointRows({ test, step, route, existing, onValue, onActive, onDone, cur
                     }}
                   />
                   <span className="text-muted"> / {q.max_score}</span>
+                  </>)}
                 </td>
                 <td style={{ padding: '6px 4px', fontSize: 12, color: '#6b7280', whiteSpace: 'nowrap' }}>
-                  {now !== undefined && now !== it.value && <span title="Al ingevuld in de nakijkronde">nu: {now}</span>}
+                  {now !== undefined && JSON.stringify(now) !== JSON.stringify(it.value) && <span title="Al ingevuld in de nakijkronde">nu: {readPoints(now)}</span>}
                 </td>
               </tr>
             )
@@ -640,7 +650,7 @@ function PointRows({ test, step, route, existing, onValue, onActive, onDone, cur
         </tbody>
       </table>
       <div style={{ marginTop: 8, fontWeight: 600 }}>Totaal {total} / {max}</div>
-      <OffRoute extra={extra} route={route} label={x => `${x.n}. `} text={x => x.item.description} value={x => `${x.value} / ${x.item.max_score}`} note="bewaard als n.v.t." />
+      <OffRoute extra={extra} route={route} label={x => `${x.n}. `} text={x => x.item.description} value={x => `${readPoints(x.value)} / ${x.item.max_score}`} note="bewaard als n.v.t." />
     </>
   )
 }
@@ -780,12 +790,17 @@ function ScanPage({ url, page, items, active, onValue }) {
         const it = items[id]
         if (!it) return null
         const value = kind === 'q' ? parseInt(opt) : opt
-        const chosen = it.value === value
+        const chosen = kind === 'v' ? Array.isArray(it.value) && !!it.value[Number(opt)] : it.value === value
         const warn = it.status !== 'ok' && !it.edited
         const colour = kind === 'c' ? LEVEL_BY_KEY[opt]?.color : '#16a34a'
         return (
           <button key={key} type="button" tabIndex={-1} title={chosen ? 'Klik om leeg te maken' : 'Klik om dit te kiezen'}
-            onClick={() => onValue(id, chosen ? null : value)}
+            onClick={() => {
+              if (kind !== 'v') { onValue(id, chosen ? null : value); return }
+              const n = targets.filter(([k2]) => k2.startsWith(`v:${id}:`)).length
+              const cur = Array.isArray(it.value) && it.value.length === n ? it.value : Array(n).fill(false)
+              onValue(id, cur.map((v, j) => (j === Number(opt) ? !v : v)))
+            }}
             style={{
               position: 'absolute', left: x * k - 2, top: y * k - 2, width: w * k + 4, height: h * k + 4, padding: 0,
               border: chosen ? `3px solid ${colour}` : warn ? '2px dashed #f59e0b' : '1px solid transparent',
@@ -793,6 +808,34 @@ function ScanPage({ url, page, items, active, onValue }) {
             }} />
         )
       })}
+    </div>
+  )
+}
+
+// Voorwaarden of one opgave in the check screen: a vakje per voorwaarde (vinkje = goed).
+// Keys: 1-9 toggle a voorwaarde, Enter/Tab = next opgave.
+function ScanChecks({ q, value, inputRef, onFocus, onChange, onNext }) {
+  const crit = criteriaOf(q)
+  const vals = value || crit.map(() => false)
+  const toggle = i => onChange(vals.map((v, j) => (j === i ? !v : v)))
+  return (
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }} data-scan-checks>
+      <input ref={inputRef} readOnly className="grade-score-input" onFocus={onFocus}
+        value={value ? `${vals.filter(Boolean).length}` : ''} placeholder="?"
+        style={{ width: 44, fontSize: 18, padding: '4px 6px', caretColor: 'transparent' }}
+        title="1-9 = voorwaarde aan/uit · Enter = volgende"
+        onKeyDown={e => {
+          if (/^[1-9]$/.test(e.key)) { e.preventDefault(); const i = Number(e.key) - 1; if (i < crit.length) toggle(i) }
+          if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); if (!value) onChange(vals); onNext() }
+        }} />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 12 }}>
+        {crit.map((c, i) => (
+          <label key={i} style={{ display: 'flex', gap: 4, alignItems: 'center' }} onMouseDown={e => e.preventDefault()}>
+            <input type="checkbox" tabIndex={-1} checked={!!vals[i]} onChange={() => toggle(i)} />
+            <span>{i + 1}. <MathText text={c.name} />{c.required ? ' *' : ''}</span>
+          </label>
+        ))}
+      </div>
     </div>
   )
 }

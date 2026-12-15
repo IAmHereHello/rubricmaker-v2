@@ -360,6 +360,24 @@ export function pickOne(inkByOption, colourByOption = null, shadeByOption = null
   return { value: null, status: 'empty', reason: 'Niets aangekruist' }
 }
 
+// Voorwaarden: every vakje on its own (vinkje = goed). value = [bool per voorwaarde],
+// null when nothing is ticked (could be "all fout" or "not filled in": the teacher decides).
+export function pickMany(inkByIndex) {
+  const n = Math.max(-1, ...Object.keys(inkByIndex).map(Number)) + 1
+  const value = Array.from({ length: n }, (_, i) => {
+    const v = inkByIndex[i] ?? 0
+    return v >= MARK && v < BLACKED
+  })
+  const blacked = Object.values(inkByIndex).some(v => v >= BLACKED)
+  if (!value.some(Boolean)) {
+    return blacked
+      ? { value, status: 'check', reason: 'Hokje helemaal ingekleurd' }
+      : { value: null, status: 'empty', reason: 'Niets aangekruist' }
+  }
+  if (blacked) return { value, status: 'check', reason: 'Hokje helemaal ingekleurd' }
+  return { value, status: 'ok' }
+}
+
 // Readings for one page: { itemId: { value, status, reason } }.
 // Toets: itemId = question id, value = points. Grote opdracht: itemId = criterion id, value = level.
 export function readPage(rect, layout) {
@@ -376,6 +394,7 @@ export function readPage(rect, layout) {
   }
   const out = {}
   for (const g of Object.values(groups)) {
+    if (g.kind === 'v') { out[g.id] = { ...pickMany(g.ink), kind: 'v' }; continue }
     const r = pickOne(g.ink, g.colour, g.shade)
     out[g.id] = { ...r, value: g.kind === 'q' && r.value !== null ? parseInt(r.value) : r.value, kind: g.kind }
   }

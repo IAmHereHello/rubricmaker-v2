@@ -25,7 +25,7 @@ from .models import Question, Score, SessionStudentVersion, StudentGrade, Test
 BASE = "A"
 LETTERS = list(string.ascii_uppercase)
 QUESTION_FIELDS = ["order", "description", "answer", "max_score", "routes", "domain", "pyramid_level",
-                   "learning_goal", "learning_goal_threshold", "title"]
+                   "learning_goal", "learning_goal_threshold", "title", "criteria", "criteria_thresholds"]
 
 
 def test_versions(test) -> list:
@@ -151,6 +151,9 @@ def set_student_version(db: DBSession, session_id: int, student_id: int, version
             db.delete(taken.pop(target.id))
         sc.question_id = target.id
         out["moved"] += 1
+        tcrit = target.criteria if isinstance(target.criteria, list) else []
+        if not tcrit or (isinstance(sc.checks, list) and len(sc.checks) != len(tcrit)):
+            sc.checks = None
         if sc.points is not None and sc.points > target.max_score:
             out["capped"].append({"question_id": target.id, "old": sc.points, "new": target.max_score})
             sc.points = target.max_score

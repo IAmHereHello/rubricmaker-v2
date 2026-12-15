@@ -19,7 +19,8 @@ const KIND_STYLE = {
 
 function fmtValue(v) {
   if (v === null || v === undefined || v === '') return '(leeg)'
-  if (Array.isArray(v)) return v.length ? v.join(', ') : '(geen)'
+  if (Array.isArray(v)) return v.length ? v.map(x => (x && typeof x === 'object') ? `${x.name}${x.required ? ' (verplicht)' : ''}` : x).join(', ') : '(geen)'
+  if (typeof v === 'object') return Object.entries(v).map(([k, n]) => `${k} ${n}`).join(', ')
   return String(v)
 }
 

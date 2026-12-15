@@ -1,3 +1,5 @@
+import CriteriaInput, { defaultChecks } from '../components/CriteriaInput.jsx'
+import { criteriaOf } from '../utils/criteria.js'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import * as api from '../api.js'
@@ -40,6 +42,8 @@ export default function Grade() {
   const [qIdx, setQIdx] = useState(0)
   const [sIdx, setSIdx] = useState(0)
   const [inputVal, setInputVal] = useState('')
+  const [checksVal, setChecksVal] = useState(null)   // vakjes of a voorwaarden-vraag (see CriteriaInput)
+  const checksTouchedRef = useRef(false)
   const [commentVal, setCommentVal] = useState('')
   const [showComment, setShowComment] = useState(false)
   const [showPrev, setShowPrev] = useState(false)
@@ -74,6 +78,8 @@ export default function Grade() {
   const [q1Mode, setQ1Mode] = useState(false)
   const [q1Name, setQ1Name] = useState('')
   const [q1ScoreVal, setQ1ScoreVal] = useState('')
+  const [q1Checks, setQ1Checks] = useState(null)       // vakjes when vraag 1 has voorwaarden
+  const [q1EditChecks, setQ1EditChecks] = useState(null)
   const [q1Saving, setQ1Saving] = useState(false)
   const q1NameRef = useRef(null)
   const q1ScoreRef = useRef(null)
@@ -331,6 +337,8 @@ export default function Grade() {
         ? String(existing.points)
         : ''
     )
+    setChecksVal(defaultChecks(currentQuestion, existing))
+    checksTouchedRef.current = false
     setCommentVal(existing?.comment || '')
     setShowComment(false)
   }, [qIdx, sIdx, currentQuestion?.id, currentStudent?.id, currentStudent?.version])
@@ -357,6 +365,7 @@ export default function Grade() {
   useEffect(() => {
     const newId = q1SelectedStudent?.id ?? null
     if (newId !== null && newId !== prevQ1SelectedId.current) {
+      setQ1Checks(null)
       const applicable = (test?.questions[0]?.routes || []).includes(q1SelectedStudent?.route)
       if (applicable) {
         q1ScoreRef.current?.focus()
@@ -428,7 +437,9 @@ export default function Grade() {
     const nrs = [...new Set(qIdxs)].sort((a, b) => a - b).map(i => i + 1)
     return nrs.length === 1 ? `vraag ${nrs[0]}` : `vragen ${nrs.slice(0, -1).join(', ')} en ${nrs[nrs.length - 1]}`
   }
-  async function persistScore() {
+  // advance: Enter / Volgende. Untouched vakjes of an ungraded voorwaarden-vraag are only saved then.
+  async function persistScore(advance = false) {
+    if (currentQuestion && currentStudent && criteriaOf(currentQuestion)) return persistChecks(advance)
     if (!currentQuestion || !currentStudent || inputVal === '') return
     const points = parseInt(inputVal, 10)
     if (isNaN(points) || points < 0 || points > currentQuestion.max_score) return
@@ -444,6 +455,33 @@ export default function Grade() {
         comment: commentVal.trim() || null,
       })
       putScore(scoreKey(currentQuestion.id, currentStudent.id), saved)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // Voorwaarden-vraag: save the vakjes (a pasted count that was not touched only saves a new opmerking)
+  async function persistChecks(advance) {
+    const key = scoreKey(currentQuestion.id, currentStudent.id)
+    const existing = scoresRef.current[key]
+    const graded = existing && !existing.excluded && existing.points !== null && existing.points !== undefined
+    if (!advance && !graded && !checksTouchedRef.current) return
+    const comment = commentVal.trim() || null
+    let body
+    if (checksVal === null) {
+      if (!existing || existing.points === null || existing.points === undefined) return
+      if ((existing.comment || null) === comment) return
+      body = { points: existing.points, comment }
+    } else {
+      if (checksVal.some(v => v === null || v === undefined)) return
+      body = { checks: checksVal, points: checksVal.filter(Boolean).length, comment }
+    }
+    setSaving(true)
+    try {
+      const saved = await api.upsertScore({
+        session_id: parseInt(id), student_id: currentStudent.id, question_id: currentQuestion.id, excluded: false, ...body,
+      })
+      putScore(key, saved)
     } finally {
       setSaving(false)
     }
@@ -606,7 +644,9 @@ export default function Grade() {
     if (hasVersions(test) && !effPick) { setError(`Kies eerst de versie van ${q1SelectedStudent.name}.`); return }
     const q1 = qAt(test, 0, { ...q1SelectedStudent, version: effPick || undefined })
     if (!q1) return
-    const points = parseInt(q1ScoreVal, 10)
+    const q1Crit = criteriaOf(q1)
+    const checks = q1Crit ? (q1Checks && q1Checks.length === q1Crit.length ? q1Checks : q1Crit.map(() => true)) : null
+    const points = checks ? checks.filter(Boolean).length : parseInt(q1ScoreVal, 10)
     if (isNaN(points) || points < 0 || points > q1.max_score) return
 
     setQ1Saving(true)
@@ -618,8 +658,10 @@ export default function Grade() {
       question_id: q1.id,
       points,
       excluded: false,
+      ...(checks ? { checks } : {}),
     })
     putScore(scoreKey(q1.id, q1SelectedStudent.id), saved)
+    setQ1Checks(null)
     if (mustPick) setPickVersion(null)
 
     const newOrder = [...(session.student_order || []), q1SelectedStudent.id]
@@ -742,6 +784,8 @@ export default function Grade() {
   }
 
   function startQ1EditItem(item) {
+    const q1 = qAt(test, 0, students.find(s => s.id === item.id))
+    setQ1EditChecks(criteriaOf(q1) ? defaultChecks(q1, scoresRef.current[scoreKey(q1.id, item.id)]) : null)
     setQ1EditingItemId(item.id)
     setQ1EditScoreVal(item.points !== null ? String(item.points) : '')
   }
@@ -751,6 +795,17 @@ export default function Grade() {
     const stud = students.find(s => s.id === item.id)
     const q1 = qAt(test, 0, stud)
     if (!q1) { setQ1EditingItemId(null); return }
+    if (criteriaOf(q1)) {
+      if (q1EditChecks && !q1EditChecks.some(v => v === null || v === undefined)) {
+        const saved = await api.upsertScore({
+          session_id: parseInt(id), student_id: item.id, question_id: q1.id,
+          points: q1EditChecks.filter(Boolean).length, excluded: false, checks: q1EditChecks,
+        })
+        putScore(scoreKey(q1.id, item.id), saved)
+      }
+      setQ1EditingItemId(null)
+      return
+    }
     const pts = parseInt(q1EditScoreVal, 10)
     if (!isNaN(pts) && pts >= 0 && pts <= q1.max_score) {
       const saved = await api.upsertScore({
@@ -792,7 +847,7 @@ export default function Grade() {
   }
 
   async function handleNext() {
-    await persistScore()
+    await persistScore(true)
     if (fixQueue) {
       if (fixPos < fixQueue.length - 1) setFixPos(p => p + 1)
       return
@@ -805,7 +860,7 @@ export default function Grade() {
   }
 
   async function handleNextQuestion() {
-    await persistScore()
+    await persistScore(true)
     if (fixQueue) {
       setFixQueue(null)
       if (fixReturn) {
@@ -1395,6 +1450,15 @@ export default function Grade() {
                         Inhaler
                       </button>
                     </>
+                  ) : q1IsApplicable && criteriaOf(q1) ? (
+                    <>
+                      <CriteriaInput inputRef={q1ScoreRef} question={q1} route={q1SelectedStudent.route}
+                        checks={q1Checks} onChange={setQ1Checks}
+                        onKey={e => { if (e.key === 'Enter') handleQ1Submit() }} />
+                      <button className="btn btn-primary" onClick={handleQ1Submit} disabled={q1Saving}>
+                        {q1Saving ? 'Opslaan…' : 'Opslaan →'}
+                      </button>
+                    </>
                   ) : q1IsApplicable ? (
                     <>
                       <input
@@ -1447,7 +1511,17 @@ export default function Grade() {
                     }}>
                       <span>{item.name}</span>
                       {hasVersions(test) && <span className="version-badge" style={{ fontSize: 10, padding: '2px 5px' }}>{students.find(s => s.id === item.id)?.version || 'A'}</span>}
-                      {q1EditingItemId === item.id ? (
+                      {q1EditingItemId === item.id && q1EditChecks !== undefined && criteriaOf(qAt(test, 0, students.find(s => s.id === item.id))) ? (
+                        <>
+                          <CriteriaInput compact autoFocus question={qAt(test, 0, students.find(s => s.id === item.id))}
+                            route={students.find(s => s.id === item.id)?.route}
+                            checks={q1EditChecks} score={scores[scoreKey(qAt(test, 0, students.find(s => s.id === item.id)).id, item.id)]}
+                            onChange={setQ1EditChecks}
+                            onKey={e => { if (e.key === 'Enter') saveQ1EditItem(item); if (e.key === 'Escape') setQ1EditingItemId(null) }} />
+                          <button className="btn btn-primary btn-sm" onClick={() => saveQ1EditItem(item)} style={{ padding: '1px 6px', fontSize: 11 }}>✓</button>
+                          <button className="btn btn-secondary btn-sm" onClick={() => setQ1EditingItemId(null)} style={{ padding: '1px 6px', fontSize: 11 }}>✗</button>
+                        </>
+                      ) : q1EditingItemId === item.id ? (
                         <>
                           <input
                             type="number"
@@ -1618,6 +1692,16 @@ export default function Grade() {
           </div>
 
           <div className="grade-score-row" style={{ marginBottom: showComment ? 8 : 24 }}>
+            {criteriaOf(currentQuestion) ? (
+              <CriteriaInput inputRef={scoreInputRef} question={currentQuestion} route={currentStudent.route}
+                checks={checksVal} score={scores[scoreKey(currentQuestion.id, currentStudent.id)]} onChange={c => { checksTouchedRef.current = true; setChecksVal(c) }}
+                onKey={e => {
+                  if (e.key === 'Enter') isLastStudent ? handleNextQuestion() : handleNext()
+                  if (e.key === 'ArrowRight') isLastStudent ? handleNextQuestion() : handleNext()
+                  if (e.key === 'ArrowLeft') handlePrev()
+                  if ((e.ctrlKey || e.metaKey) && e.key === '/') { e.preventDefault(); toggleComment() }
+                }} />
+            ) : (<>
             <input
               ref={scoreInputRef}
               type="number"
@@ -1634,6 +1718,7 @@ export default function Grade() {
               }}
             />
             <span className="grade-score-max">/ {currentQuestion.max_score}</span>
+            </>)}
             <button
               type="button"
               className="btn btn-secondary btn-sm"

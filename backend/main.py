@@ -39,6 +39,10 @@ def _migrate_db():
             "ALTER TABLE sessions ADD COLUMN versions TEXT",
             # Vraagtitel (1a, 3c ...)
             "ALTER TABLE questions ADD COLUMN title TEXT",
+            # Voorwaarden per vraag
+            "ALTER TABLE questions ADD COLUMN criteria TEXT",
+            "ALTER TABLE questions ADD COLUMN criteria_thresholds TEXT",
+            "ALTER TABLE scores ADD COLUMN checks TEXT",
         ]:
             try:
                 conn.execute(text(stmt))

@@ -11,6 +11,9 @@ import VersionSwitchDialog from '../components/VersionSwitchDialog.jsx'
 import { isApplicableForQuestion, displayCijfer, formatCijfer, calcCijfer, shiftCijfer, formatCijferFormula, gradeLabel, computeGrade, withSessionRoutes } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
 import { questionTitle, questionLabel } from '../utils/questionTitle.js'
+import CriteriaInput, { defaultChecks } from '../components/CriteriaInput.jsx'
+import { CriteriaChecks } from '../components/LearningGoals.jsx'
+import { criteriaOf } from '../utils/criteria.js'
 
 const GRADE_OPTIONS = [
   { value: 'expert',          label: 'Expert' },
@@ -153,6 +156,13 @@ export default function InhalerGrade() {
 
   // ── Derived ───────────────────────────────────────────────────────────────────
   const currentQuestion = test?.questions[qIdx]
+  const [checksVal, setChecksVal] = useState(null)   // vakjes of a voorwaarden-vraag
+  const checksTouchedRef = useRef(false)
+  useEffect(() => {
+    if (!currentQuestion || !student) return
+    setChecksVal(defaultChecks(currentQuestion, scoreMap[`${currentQuestion.id}-${student.id}`]))
+    checksTouchedRef.current = false
+  }, [currentQuestion?.id, student?.id])   // eslint-disable-line react-hooks/exhaustive-deps
   const [versionBusy, setVersionBusy] = useState(false)
   const [versionNotice, setVersionNotice] = useState('')
   const [pendingVersion, setPendingVersion] = useState(null)   // asks "wil je wisselen?"
@@ -226,7 +236,26 @@ export default function InhalerGrade() {
   }, [test, student, qIdx])
 
   // ── Grading helpers ───────────────────────────────────────────────────────────
-  async function persistCurrentScore() {
+  async function persistCurrentScore(advance = false) {
+    if (currentQuestion && criteriaOf(currentQuestion)) {
+      const key = `${currentQuestion.id}-${student.id}`
+      const existing = scoreMap[key]
+      const graded = existing && !existing.excluded && existing.points !== null && existing.points !== undefined
+      if (checksVal === null || checksVal.some(v => v === null || v === undefined)) return
+      if (!advance && !graded && !checksTouchedRef.current) return
+      setSaving(true)
+      try {
+        const saved = await api.upsertScore({
+          session_id: parseInt(id), student_id: student.id, question_id: currentQuestion.id,
+          points: checksVal.filter(Boolean).length, checks: checksVal, excluded: false,
+          comment: existing?.comment ?? null,
+        })
+        setScoreMap(prev => ({ ...prev, [key]: saved }))
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
     if (!currentQuestion || inputVal === '') return
     const points = parseInt(inputVal, 10)
     if (isNaN(points) || points < 0 || points > currentQuestion.max_score) return
@@ -261,7 +290,7 @@ export default function InhalerGrade() {
   }
 
   async function handleAdvance() {
-    await persistCurrentScore()
+    await persistCurrentScore(true)
 
     // Walk forward, auto-saving excluded scores for non-applicable questions
     let nextIdx = qIdx + 1
@@ -456,6 +485,11 @@ export default function InhalerGrade() {
                       <td style={{ padding: '7px 12px', textAlign: 'right' }}>
                         {row.excluded ? (
                           <span className="text-muted">n.v.t.</span>
+                        ) : criteriaOf(row.q) ? (
+                          <span style={{ fontWeight: 700, color: '#1e3a5f' }}>
+                            {row.points !== null ? row.points : '—'}
+                            <CriteriaChecks question={row.q} score={scoreMap[key]} />
+                          </span>
                         ) : isEditing ? (
                           <input
                             ref={editRef}
@@ -607,6 +641,15 @@ export default function InhalerGrade() {
           </div>
 
           <div className="grade-score-row">
+            {criteriaOf(currentQuestion) ? (
+              <CriteriaInput inputRef={scoreInputRef} question={currentQuestion} route={student.route}
+                checks={checksVal} score={scoreMap[`${currentQuestion.id}-${student.id}`]}
+                onChange={c => { checksTouchedRef.current = true; setChecksVal(c) }}
+                onKey={e => {
+                  if (e.key === 'Enter' || e.key === 'ArrowRight') handleAdvance()
+                  if (e.key === 'ArrowLeft') handleBack()
+                }} />
+            ) : (<>
             <input
               ref={scoreInputRef}
               type="number"
@@ -621,6 +664,7 @@ export default function InhalerGrade() {
               }}
             />
             <span className="grade-score-max">/ {currentQuestion.max_score}</span>
+            </>)}
             {saving && <span className="text-muted">Opslaan...</span>}
           </div>
 

@@ -1,4 +1,5 @@
 import { qVersion, BASE, testVersions, testQuestions, hasVersions } from './versions.js'
+import { isGoalQuestion, questionPassed, hasUnknownCheck } from './criteria.js'
 
 // ── Toetsversies while grading ───────────────────────────────────────────────
 // Grading walks over vraag numbers. For a toets with versies, gradingTest() gives a test
@@ -155,7 +156,7 @@ export function findVerticalResume(t, orderedStudents, scoreMap) {
 // route may then have been passed over or marked n.v.t. For a question that applies to
 // the student's current route, a score is missing when it has no points or is n.v.t.
 export function isMissingScore(sc) {
-  return !sc || sc.excluded || sc.points === null || sc.points === undefined
+  return !sc || sc.excluded || sc.points === null || sc.points === undefined || hasUnknownCheck(sc)
 }
 
 // Missing { qIdx, studentId } pairs, in test order and then stack order.
@@ -287,16 +288,13 @@ export function computeGrade(student, questions, scoreMap, gradingMethod, gradeC
   if (gradingMethod === 'goals') {
     const goalGroups = {}
     for (const q of applicable) {
-      if (!q.learning_goal || q.learning_goal_threshold == null) continue
+      if (!isGoalQuestion(q)) continue
       if (!goalGroups[q.learning_goal]) goalGroups[q.learning_goal] = []
       goalGroups[q.learning_goal].push(q)
     }
     let achieved = 0
     for (const goalQs of Object.values(goalGroups)) {
-      const allMet = goalQs.every(q => {
-        const sc = scoreMap[`${q.id}-${student.id}`]
-        return sc && !sc.excluded && sc.points !== null && sc.points >= q.learning_goal_threshold
-      })
+      const allMet = goalQs.every(q => questionPassed(q, scoreMap[`${q.id}-${student.id}`], student.route))
       if (allMet) achieved++
     }
     if (achieved >= routeCfg.expert)   return 'expert'
@@ -310,11 +308,11 @@ export function computeGrade(student, questions, scoreMap, gradingMethod, gradeC
 // Per learning goal: the applicable questions with their score and whether the
 // threshold is met. A goal is achieved only when every one of its questions is.
 // `scores` is keyed `${studentId}|${questionId}` (report payload format).
-export function learningGoalResults(questions, scores, studentId, version) {
+export function learningGoalResults(questions, scores, studentId, version, route) {
   const goals = []
   const byName = {}
   questions.filter(q => qVersion(q) === (version || BASE)).forEach(q => {
-    if (!q.learning_goal || q.learning_goal_threshold == null) return
+    if (!isGoalQuestion(q)) return
     const sc = scores[`${studentId}|${q.id}`]
     if (sc?.excluded) return
     const points = sc && sc.points !== null && sc.points !== undefined ? sc.points : null
@@ -322,7 +320,7 @@ export function learningGoalResults(questions, scores, studentId, version) {
       byName[q.learning_goal] = { name: q.learning_goal, items: [] }
       goals.push(byName[q.learning_goal])
     }
-    byName[q.learning_goal].items.push({ question: q, points, passed: points !== null && points >= q.learning_goal_threshold })
+    byName[q.learning_goal].items.push({ question: q, points, score: sc || null, passed: questionPassed(q, sc, route) })
   })
   goals.forEach(g => { g.achieved = g.items.every(it => it.passed) })
   return goals

@@ -12,9 +12,11 @@ import GraphTools from '../components/GraphTools.jsx'
 import RegradeDialog from '../components/RegradeDialog.jsx'
 import { testVersions, hasVersions, testQuestions, gradingOf, differingTotals, levelOverview, LEVELS, BASE } from '../utils/versions.js'
 import { questionTitle, duplicateTitles } from '../utils/questionTitle.js'
+import { criteriaOf, ruleText } from '../utils/criteria.js'
+import { RuleText } from '../components/LearningGoals.jsx'
 
 const ROUTES_ALL = ['oranje', 'geel', 'blauw']
-const EMPTY_Q = { title: '', description: '', answer: '', max_score: 1, routes: ['oranje', 'geel', 'blauw'], domain: DOMAINS[0], pyramid_level: PYRAMID_LEVELS[0].value, learning_goal: '', learning_goal_threshold: '' }
+const EMPTY_Q = { title: '', description: '', answer: '', max_score: 1, routes: ['oranje', 'geel', 'blauw'], domain: DOMAINS[0], pyramid_level: PYRAMID_LEVELS[0].value, learning_goal: '', learning_goal_threshold: '', mode: 'points', criteria: [], criteria_thresholds: {} }
 const EMPTY_CONFIG = { oranje: { beheerst: '', expert: '' }, geel: { beheerst: '', expert: '' }, blauw: { beheerst: '', expert: '' } }
 
 // The vraag form holds the same content as the stored vraag (routes in any order, empty = null)
@@ -138,6 +140,9 @@ export default function TestEdit() {
       pyramid_level: q.pyramid_level,
       learning_goal: q.learning_goal || '',
       learning_goal_threshold: q.learning_goal_threshold ?? '',
+      mode: criteriaOf(q) ? 'criteria' : 'points',
+      criteria: (criteriaOf(q) || []).map(c => ({ ...c })),
+      criteria_thresholds: Object.fromEntries(Object.entries(q.criteria_thresholds || {}).map(([r, n]) => [r, String(n)])),
     })
     setEditingQ(q)
     setError('')
@@ -156,10 +161,24 @@ export default function TestEdit() {
     if (!qForm.description.trim()) { setError('Omschrijving is verplicht.'); return }
     if (!qForm.domain) { setError('Domein is verplicht.'); return }
     if (qForm.routes.length === 0) { setError('Selecteer minimaal één route.'); return }
-    const maxScore = parseInt(qForm.max_score)
+    const useCriteria = qForm.mode === 'criteria'
+    const crit = useCriteria ? sortCriteria(qForm.criteria.map(c => ({ name: c.name.trim(), required: !!c.required })).filter(c => c.name)) : null
+    if (useCriteria && !crit.length) { setError('Voeg minimaal één voorwaarde toe.'); return }
+    const nOther = useCriteria ? crit.filter(c => !c.required).length : 0
+    let critThresholds = null
+    if (useCriteria) {
+      critThresholds = {}
+      for (const r of qForm.routes) {
+        const raw = qForm.criteria_thresholds[r]
+        const n = raw === undefined || raw === '' ? nOther : parseInt(raw)
+        if (isNaN(n) || n < 0 || n > nOther) { setError(`Aantal voorwaarden voor ${r} moet tussen 0 en ${nOther} liggen.`); return }
+        critThresholds[r] = n
+      }
+    }
+    const maxScore = useCriteria ? crit.length : parseInt(qForm.max_score)
     const goalName = qForm.learning_goal.trim() || null
-    const threshold = qForm.learning_goal_threshold !== '' ? parseInt(qForm.learning_goal_threshold) : null
-    if ((goalName && threshold === null) || (!goalName && threshold !== null)) {
+    const threshold = !useCriteria && qForm.learning_goal_threshold !== '' ? parseInt(qForm.learning_goal_threshold) : null
+    if (!useCriteria && ((goalName && threshold === null) || (!goalName && threshold !== null))) {
       setError('Vul zowel een leerdoelnaam als een drempelwaarde in, of laat beide leeg.')
       return
     }
@@ -167,7 +186,9 @@ export default function TestEdit() {
       setError(`Drempelwaarde moet tussen 1 en ${maxScore} liggen.`)
       return
     }
-    const payload = { ...qForm, title: (qForm.title || '').trim() || null, max_score: maxScore, learning_goal: goalName, learning_goal_threshold: threshold }
+    const { mode: _mode, ...rest } = qForm
+    const payload = { ...rest, title: (qForm.title || '').trim() || null, max_score: maxScore, learning_goal: goalName,
+      learning_goal_threshold: threshold, criteria: crit, criteria_thresholds: critThresholds }
     // Opslaan without any change: just close the form (no save, no share question)
     if (editingQ !== 'new' && sameQuestion(payload, editingQ)) { cancelQ(); return }
     try {
@@ -181,7 +202,23 @@ export default function TestEdit() {
       setEditingQ(null)
       setQFormBase(null)
       changed({ ask: true })
-    } catch { setError('Opslaan mislukt.') }
+      await askRegradeAfterQuestion(t)
+    } catch (e) { setError(api.errorText(e, 'Opslaan mislukt.')) }
+  }
+
+  // A changed vraag (voorwaarden, drempel) can change stored results: same popup as the normering
+  async function askRegradeAfterQuestion(t) {
+    const { grading_method: method, grade_config: config } = gradingOf(t, version)
+    if (!method || !config || method === 'cijfer') return
+    try {
+      const payload = { grading_method: method, grade_config: config }
+      const preview = await api.regradePreview(id, { ...payload, version })
+      if (preview.changes.length) setRegrade({ payload, preview })
+    } catch { /* no preview: nothing to ask */ }
+  }
+
+  function setCriterion(i, patch) {
+    setQForm(f => ({ ...f, criteria: f.criteria.map((c, j) => (j === i ? { ...c, ...patch } : c)) }))
   }
 
   async function removeQ(qid) {
@@ -403,14 +440,37 @@ export default function TestEdit() {
             <GraphTools text={qForm.answer} onChange={v => setQForm(f => ({ ...f, answer: v }))} />
           </div>
 
+          <div className="field" style={{ marginBottom: 12 }} data-grade-mode>
+            <label>Nakijken met</label>
+            <div className="checkbox-row" style={{ marginTop: 6 }}>
+              <label>
+                <input type="radio" name="qmode" checked={qForm.mode !== 'criteria'}
+                  onChange={() => setQForm(f => ({ ...f, mode: 'points' }))} /> Punten
+              </label>
+              <label>
+                <input type="radio" name="qmode" checked={qForm.mode === 'criteria'}
+                  onChange={() => setQForm(f => ({ ...f, mode: 'criteria', criteria: f.criteria.length ? f.criteria : [{ name: 'Antwoord juist', required: true }, { name: '', required: false }] }))} /> Voorwaarden
+              </label>
+            </div>
+            {qForm.mode === 'criteria' && (
+              <CriteriaForm form={qForm} setForm={setQForm} setCriterion={setCriterion} />
+            )}
+          </div>
+
           <div className="form-row">
             <div className="field">
               <label>Max. punten</label>
-              <input
-                type="number" min={1} max={100} value={qForm.max_score}
-                onChange={e => setQForm(f => ({ ...f, max_score: e.target.value }))}
-                style={{ width: 80 }}
-              />
+              {qForm.mode === 'criteria' ? (
+                <div style={{ padding: '6px 0', fontSize: 13 }} data-criteria-max>
+                  {qForm.criteria.filter(c => c.name.trim()).length} <span className="text-muted">(1 per voorwaarde)</span>
+                </div>
+              ) : (
+                <input
+                  type="number" min={1} max={100} value={qForm.max_score}
+                  onChange={e => setQForm(f => ({ ...f, max_score: e.target.value }))}
+                  style={{ width: 80 }}
+                />
+              )}
             </div>
 
             <div className="field">
@@ -454,16 +514,18 @@ export default function TestEdit() {
               </datalist>
             </div>
 
-            <div className="field">
-              <label>Drempel (min. punten)</label>
-              <input
-                type="number" min={1} max={qForm.max_score || 100}
-                value={qForm.learning_goal_threshold}
-                onChange={e => setQForm(f => ({ ...f, learning_goal_threshold: e.target.value }))}
-                placeholder="—"
-                style={{ width: 80 }}
-              />
-            </div>
+            {qForm.mode !== 'criteria' && (
+              <div className="field">
+                <label>Drempel (min. punten)</label>
+                <input
+                  type="number" min={1} max={qForm.max_score || 100}
+                  value={qForm.learning_goal_threshold}
+                  onChange={e => setQForm(f => ({ ...f, learning_goal_threshold: e.target.value }))}
+                  placeholder="—"
+                  style={{ width: 80 }}
+                />
+              </div>
+            )}
           </div>
 
           <div className="field" style={{ marginBottom: 16 }}>
@@ -529,9 +591,19 @@ export default function TestEdit() {
                     <MathText text={q.learning_goal} />{q.learning_goal_threshold != null ? ` ≥${q.learning_goal_threshold}` : ''}
                   </span>
                 )}
+                {criteriaOf(q) && (
+                  <span style={{ fontSize: 12, background: '#f3eefc', borderRadius: 4, padding: '2px 7px', color: '#6b3fa0' }} data-criteria-badge>
+                    {q.criteria.length} voorwaarden
+                  </span>
+                )}
                 <span style={{ marginLeft: 'auto', fontSize: 13, color: '#555' }}>{q.max_score} pt</span>
               </div>
               <div style={{ fontSize: 14, marginBottom: 4 }}><MathText text={q.description} /></div>
+              {criteriaOf(q) && (
+                <div style={{ fontSize: 12, color: '#6b3fa0', marginBottom: 4 }}>
+                  Gehaald bij: <RuleText question={q} />
+                </div>
+              )}
               <div style={{ display: 'flex', gap: 4 }}>
                 {(q.routes || []).map(r => <span key={r} className={`badge badge-${r}`}>{r}</span>)}
               </div>
@@ -761,6 +833,60 @@ function LevelOverview({ test, route, setRoute, current }) {
       {offAny && (
         <div className="text-muted" style={{ fontSize: 12, marginTop: 4, color: '#b45309' }}>
           Oranje: meer dan 10 procentpunt afwijking van de 3 : 2 : 1 richtlijn.
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Verplichte voorwaarden first (same order as the server keeps them)
+function sortCriteria(list) {
+  return [...list.filter(c => c.required), ...list.filter(c => !c.required)]
+}
+
+// Voorwaarden of a vraag: name + verplicht per voorwaarde, and per route how many others are needed.
+function CriteriaForm({ form, setForm, setCriterion }) {
+  const named = form.criteria.filter(c => c.name.trim())
+  const nOther = named.filter(c => !c.required).length
+  const preview = { criteria: sortCriteria(named), criteria_thresholds: {}, routes: form.routes }
+  for (const r of form.routes) {
+    const raw = form.criteria_thresholds[r]
+    preview.criteria_thresholds[r] = raw === undefined || raw === '' ? nOther : Math.min(nOther, Math.max(0, parseInt(raw) || 0))
+  }
+  return (
+    <div data-criteria-form style={{ marginTop: 10, background: '#f8f6fc', border: '1px solid #e4dcf3', borderRadius: 6, padding: '10px 12px' }}>
+      <div className="text-muted" style={{ fontSize: 12.5, marginBottom: 8 }}>
+        Elke voorwaarde is 1 punt. Een verplichte voorwaarde moet goed zijn om het leerdoel te halen (bijv. Antwoord juist).
+        Bij nakijken staan alle vakjes aan: Enter = alles goed, toets 1, 2, 3 ... zet een vakje uit.
+      </div>
+      {form.criteria.map((c, i) => (
+        <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 }}>
+          <span className="text-muted" style={{ width: 18, fontSize: 12 }}>{i + 1}.</span>
+          <input type="text" value={c.name} placeholder="bijv. Eenheid genoteerd" data-criterion-name
+            onChange={e => setCriterion(i, { name: e.target.value })} style={{ flex: 1 }} />
+          <label style={{ fontSize: 13, display: 'flex', gap: 4, alignItems: 'center', whiteSpace: 'nowrap' }}>
+            <input type="checkbox" checked={!!c.required} onChange={e => setCriterion(i, { required: e.target.checked })} /> Verplicht
+          </label>
+          <button type="button" className="btn btn-secondary btn-sm" title="Voorwaarde verwijderen"
+            onClick={() => setForm(f => ({ ...f, criteria: f.criteria.filter((_, j) => j !== i) }))}>×</button>
+        </div>
+      ))}
+      <button type="button" className="btn btn-secondary btn-sm" data-add-criterion
+        onClick={() => setForm(f => ({ ...f, criteria: [...f.criteria, { name: '', required: false }] }))}>+ Voorwaarde</button>
+
+      {named.length > 0 && form.routes.length > 0 && (
+        <div style={{ marginTop: 12 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Leerdoel gehaald bij</div>
+          {form.routes.map(r => (
+            <div key={r} style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4, fontSize: 13 }}>
+              <span className={`badge badge-${r}`} style={{ width: 56, textAlign: 'center' }}>{r}</span>
+              <input type="number" min={0} max={nOther} style={{ width: 56 }} data-criteria-threshold={r}
+                value={form.criteria_thresholds[r] ?? String(nOther)}
+                onChange={e => setForm(f => ({ ...f, criteria_thresholds: { ...f.criteria_thresholds, [r]: e.target.value } }))} />
+              <span>van de {nOther} {named.some(c => c.required) ? 'andere ' : ''}voorwaarden</span>
+              <span className="text-muted" style={{ fontSize: 12 }}>(<MathText text={ruleText(preview, r)} />)</span>
+            </div>
+          ))}
         </div>
       )}
     </div>

@@ -1,3 +1,6 @@
+import CriteriaInput, { defaultChecks } from '../components/CriteriaInput.jsx'
+import { CriteriaChecks } from '../components/LearningGoals.jsx'
+import { criteriaOf, isGoalQuestion, questionPassed } from '../utils/criteria.js'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import * as api from '../api.js'
@@ -39,6 +42,7 @@ export default function Review() {
   // Inline score editing
   const [editKey, setEditKey]   = useState(null)   // `${q.id}-${s.id}` or null
   const [editVal, setEditVal]   = useState('')
+  const [editChecks, setEditChecks] = useState(null)   // vakjes while editing a voorwaarden-vraag
   const editRef = useRef(null)
 
   // Inline comment editing
@@ -166,15 +170,12 @@ export default function Review() {
     const applicable = test.questions.filter(q => (q.routes || []).includes(student.route))
     const groups = {}
     for (const q of applicable) {
-      if (!q.learning_goal || q.learning_goal_threshold == null) continue
+      if (!isGoalQuestion(q)) continue
       if (!groups[q.learning_goal]) groups[q.learning_goal] = []
       groups[q.learning_goal].push(q)
     }
     const results = Object.entries(groups).map(([name, qs]) => {
-      const allMet = qs.every(q => {
-        const sc = scoreMap[`${q.id}-${student.id}`]
-        return sc && !sc.excluded && sc.points !== null && sc.points >= q.learning_goal_threshold
-      })
+      const allMet = qs.every(q => questionPassed(q, scoreMap[`${q.id}-${student.id}`], student.route))
       return { name, achieved: allMet }
     })
     return results
@@ -212,11 +213,14 @@ export default function Review() {
     if (sc?.excluded) return
     setEditKey(key)
     setEditVal(sc?.points !== null && sc?.points !== undefined ? String(sc.points) : '')
+    setEditChecks(criteriaOf(q) ? defaultChecks(q, sc) : null)
   }
 
   async function commitEditScore(q) {
     if (editKey !== `${q.id}-${student.id}`) return
-    const pts = parseInt(editVal, 10)
+    const crit = criteriaOf(q)
+    const checks = crit && editChecks && !editChecks.some(v => v === null || v === undefined) ? editChecks : null
+    const pts = crit ? (checks ? checks.filter(Boolean).length : NaN) : parseInt(editVal, 10)
     if (!isNaN(pts) && pts >= 0 && pts <= q.max_score) {
       try {
         const sc = scoreMap[`${q.id}-${student.id}`]
@@ -227,6 +231,7 @@ export default function Review() {
           points: pts,
           excluded: false,
           comment: sc?.comment ?? null,
+          ...(checks ? { checks } : {}),
         })
         setScoreMap(m => ({ ...m, [`${q.id}-${student.id}`]: saved }))
         // Re-derive grade if not manually overridden
@@ -377,7 +382,14 @@ export default function Review() {
                         ) : (
                           <>
                             <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 6 }}>
-                              {isEditing ? (
+                              {isEditing && criteriaOf(row.q) ? (
+                                <>
+                                  <CriteriaInput compact autoFocus question={row.q} route={student.route}
+                                    checks={editChecks} score={scoreMap[key]} onChange={setEditChecks}
+                                    onKey={e => { if (e.key === 'Enter') commitEditScore(row.q); if (e.key === 'Escape') { setEditKey(null); setEditVal('') } }} />
+                                  <button className="btn btn-primary btn-sm" onClick={() => commitEditScore(row.q)} style={{ padding: '1px 6px', fontSize: 11 }}>✓</button>
+                                </>
+                              ) : isEditing ? (
                                 <input
                                   ref={editRef}
                                   type="number" min={0} max={row.q.max_score}
@@ -396,6 +408,7 @@ export default function Review() {
                                   {row.points !== null ? row.points : <span className="text-muted">—</span>}
                                 </span>
                               )}
+                              {!isEditing && criteriaOf(row.q) && <CriteriaChecks question={row.q} score={scoreMap[key]} />}
                               <button
                                 onClick={() => startEditComment(row.q)}
                                 title={row.comment || 'Opmerking toevoegen'}

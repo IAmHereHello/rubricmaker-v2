@@ -4,6 +4,18 @@ import * as api from '../api.js'
 import { computeGrade, withSessionRoutes } from './gradingLogic.js'
 import { testForVersion } from './versions.js'
 import { allCriteria, partOf, partsPresent, applies, ROUTES } from './opdracht.js'
+import { criteriaOf } from './criteria.js'
+
+// Points of a reading: a number, or for a voorwaarden-vraag the number of vakjes ticked.
+export const readPoints = v => (Array.isArray(v) ? v.filter(Boolean).length : v)
+
+// A reading that does not fit the vraag as it is now (voorwaarden changed after printing).
+function readingMismatch(q, it) {
+  const crit = criteriaOf(q)
+  if (it.value == null) return false
+  if (crit) return !Array.isArray(it.value) || it.value.length !== crit.length
+  return Array.isArray(it.value)
+}
 
 export const NEW = 'new'
 
@@ -37,7 +49,9 @@ export function rubricChanges(r, test, route) {
     const it = r.items[q.id]
     if (!it) {
       if (!otherRoute && (!route || (q.routes || []).includes(route))) out.push(`Opgave ${i + 1} staat niet op dit blad (toegevoegd na het printen).`)
-    } else if (it.value != null && it.value > q.max_score) {
+    } else if (readingMismatch(q, it)) {
+      out.push(`Opgave ${i + 1}: de voorwaarden zijn gewijzigd na het printen. Vul deze opgave zelf in.`)
+    } else if (it.value != null && !Array.isArray(it.value) && it.value > q.max_score) {
       out.push(`Opgave ${i + 1}: ${it.value} aangekruist, het maximum is nu ${q.max_score}.`)
     }
   })
@@ -84,7 +98,7 @@ export function emptyReadings(test, student) {
   const out = {}
   const why = { status: 'empty', reason: 'Niet automatisch gelezen', value: null }
   if (test.grading_method === 'opdracht') for (const { criterion } of allCriteria(test)) out[criterion.id] = { ...why, kind: 'c' }
-  else for (const q of test.questions) if ((q.routes || []).includes(student.route)) out[q.id] = { ...why, kind: 'q' }
+  else for (const q of test.questions) if ((q.routes || []).includes(student.route)) out[q.id] = { ...why, kind: criteriaOf(q) ? 'v' : 'q' }
   return out
 }
 
@@ -114,7 +128,13 @@ export async function saveStep(sid, test, step, student, route) {
     const k = `${q.id}-${st.id}`
     const prev = scoreMap[k]
     const read = step.items[q.id]
-    const hasRead = read && read.value !== null && read.value !== undefined && read.value <= q.max_score
+    const crit = criteriaOf(q)
+    const fits = read && (crit ? Array.isArray(read.value) && read.value.length === crit.length
+      : !Array.isArray(read.value) && read.value <= q.max_score)
+    const hasRead = fits && read.value !== null && read.value !== undefined
+    const body = hasRead ? (crit ? { points: readPoints(read.value), checks: read.value } : { points: read.value }) : null
+    const same = prev && hasRead && prev.points === body.points &&
+      (!crit || JSON.stringify(prev.checks ?? null) === JSON.stringify(read.value))
     if ((q.routes || []).includes(st.route)) {
       if (!hasRead) {
         // Points hidden by an earlier route switch count again
@@ -123,13 +143,13 @@ export async function saveStep(sid, test, step, student, route) {
         }
         continue
       }
-      if (prev && prev.points === read.value && !prev.excluded) continue
+      if (same && !prev.excluded) continue
       scoreMap[k] = await api.upsertScore({
-        session_id: sid, student_id: st.id, question_id: q.id, points: read.value, excluded: false, comment: prev?.comment ?? null,
+        session_id: sid, student_id: st.id, question_id: q.id, ...body, excluded: false, comment: prev?.comment ?? null,
       })
     } else if (hasRead) {
-      if (prev && prev.points === read.value && prev.excluded) continue
-      scoreMap[k] = await api.upsertScore({ session_id: sid, student_id: st.id, question_id: q.id, points: read.value, excluded: true, comment: prev?.comment ?? null })
+      if (same && prev.excluded) continue
+      scoreMap[k] = await api.upsertScore({ session_id: sid, student_id: st.id, question_id: q.id, ...body, excluded: true, comment: prev?.comment ?? null })
     } else if (prev && !prev.excluded) {
       scoreMap[k] = await api.upsertScore({ session_id: sid, student_id: st.id, question_id: q.id, points: prev.points, excluded: true, comment: prev.comment ?? null })
     } else if (!prev) {
@@ -177,7 +197,8 @@ export async function existingValues(sid, test, studentId) {
     return Object.fromEntries(Object.entries(eff).filter(([, v]) => v?.level).map(([k, v]) => [k, v.level]))
   }
   const scores = await api.getSessionScores(sid)
-  return Object.fromEntries(scores.filter(s => s.student_id === studentId && !s.excluded && s.points != null).map(s => [s.question_id, s.points]))
+  return Object.fromEntries(scores.filter(s => s.student_id === studentId && !s.excluded && s.points != null)
+    .map(s => [s.question_id, Array.isArray(s.checks) ? s.checks : s.points]))
 }
 
 // Short text for the Lopende sessies list.

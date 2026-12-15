@@ -34,6 +34,7 @@ from .models import (
 )
 from .route_history import change_student_route, session_route_overrides
 from . import versions as V
+from . import criteria as C
 from .sharing import (
     RESULTS_FORMAT, RUBRIC_FORMAT, ROUTES, SharingError, _new_question, _now, compute_grade,
     ensure_share_ids, installation_id, is_opdracht, new_id, rubric_dict, teacher_name,
@@ -145,7 +146,7 @@ def class_file(db: DBSession, class_name, session_ids=None):
                          if r.student_id in skey and (r.comment or "").strip()},
             "scores": [
                 {"student": skey[sc.student_id], "question": qkey[sc.question_id], "points": sc.points,
-                 "excluded": bool(sc.excluded), "comment": sc.comment}
+                 "excluded": bool(sc.excluded), "comment": sc.comment, "checks": sc.checks}
                 for sc in db.query(Score).filter(Score.session_id == se.id).all()
                 if sc.student_id in skey and sc.question_id in qkey
             ],
@@ -357,6 +358,8 @@ def _signature(rubric):
             "k": q.get("share_key"), "max": q.get("max_score"), "routes": sorted(q.get("routes") or []),
             "pyr": q.get("pyramid_level"), "dom": q.get("domain") or "", "goal": q.get("learning_goal") or None,
             "thr": q.get("learning_goal_threshold"),
+            # Only added for voorwaarden-vragen, so older signatures stay the same
+            **({"crit": q.get("criteria"), "cthr": q.get("criteria_thresholds")} if q.get("criteria") else {}),
         } for q in rubric.get("questions") or []), key=lambda x: str(x["k"]))
         sig = {"method": method, "config": cfg or None, "questions": qs}
         versions = rubric.get("versions") or ["A"]
@@ -924,7 +927,8 @@ def _create_session(db, plan, se, test, smap, counts):
             counts["skipped_scores"] += 1
             continue
         db.add(Score(session_id=session.id, student_id=smap[x["student"]].id, question_id=qid[x["question"]],
-                     points=x.get("points"), excluded=bool(x.get("excluded")), comment=x.get("comment")))
+                     points=x.get("points"), excluded=bool(x.get("excluded")), comment=x.get("comment"),
+                     checks=x.get("checks")))
     if not is_opdracht(test.grading_method):
         for g in se["grades"]:
             if g["student"] in smap:
@@ -984,7 +988,7 @@ def _merge_session_meta(local, se, smap, applied_ids):
 def _update_session(db, plan, se, local, test, smap, counts):
     qid = {q.share_key: q.id for q in test.questions if q.share_key}
     questions = [{"key": q.id, "max_score": q.max_score, "routes": q.routes or [], "learning_goal": q.learning_goal,
-                  "learning_goal_threshold": q.learning_goal_threshold, "version": V.qversion(q)}
+                  "learning_goal_threshold": q.learning_goal_threshold, "version": V.qversion(q), **C.fields(q)}
                  for q in test.questions]
     grades = {g["student"]: g for g in se["grades"]}
     by_student = {}
@@ -1030,8 +1034,9 @@ def _update_session(db, plan, se, local, test, smap, counts):
                 db.add(sc)
             if x.get("excluded") and not sc.excluded:
                 sc.excluded, changed = True, True
-            elif not x.get("excluded") and x.get("points") is not None and (sc.excluded or sc.points != x["points"]):
-                sc.excluded, sc.points, changed = False, x["points"], True
+            elif not x.get("excluded") and x.get("points") is not None and (
+                    sc.excluded or sc.points != x["points"] or (sc.checks or None) != (x.get("checks") or None)):
+                sc.excluded, sc.points, sc.checks, changed = False, x["points"], x.get("checks"), True
             if not _empty(x.get("comment")) and x["comment"] != (sc.comment or ""):
                 sc.comment = x["comment"]
         db.flush()
@@ -1054,7 +1059,7 @@ def _update_session(db, plan, se, local, test, smap, counts):
                                     stars=g.get("stars") or 0, needs_check=bool(g.get("needs_check"))))
         elif lgrade and changed and not lgrade.is_manual:
             route = se["routes"].get(fkey, student.route)
-            scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded}
+            scores = {sc.question_id: {"points": sc.points, "excluded": sc.excluded, "checks": sc.checks}
                       for sc in db.query(Score).filter(Score.session_id == local.id, Score.student_id == student.id)}
             version = (se.get("versions") or {}).get(fkey) or V.BASE
             new = compute_grade(route, questions, scores, *V.grading_of(test, version), lgrade.stars or 0, version)

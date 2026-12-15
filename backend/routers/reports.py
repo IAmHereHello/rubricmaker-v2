@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..route_history import effective_routes
 from .. import versions as V
+from .. import criteria as C
 from .sessions import session_comments
 from ..models import Student, Score, Question, Session as SessionModel, Test
 
@@ -91,6 +92,7 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
             "points": sc.points,
             "excluded": sc.excluded,
             "comment": sc.comment,
+            "checks": sc.checks,
         }
 
     class_avgs = {}
@@ -146,6 +148,7 @@ def session_report(session_id: int, db: Session = Depends(get_db)):
                 "answer": q.answer or "",
                 "version": V.qversion(q),
                 "title": q.title,
+                **C.fields(q),
             }
             for q in questions
         ],

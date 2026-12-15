@@ -8,7 +8,8 @@ import { questionsFor, gradingOf } from '../utils/versions.js'
 import { displayCijfer, formatCijfer, gradeLabel, computeGrade, isCijferGrade, learningGoalResults } from '../utils/gradingLogic.js'
 import { exportRubricsPDF, exportRubricsZip } from '../utils/exportRubric.js'
 import StudentRubric from '../components/StudentRubric.jsx'
-import { GoalRequirement, GoalSummary } from '../components/LearningGoals.jsx'
+import { GoalRequirement, GoalSummary, CriteriaChecks } from '../components/LearningGoals.jsx'
+import { isGoalQuestion, questionPassed, criteriaOf, checksSummary } from '../utils/criteria.js'
 import MathText from '../components/MathText.jsx'
 import NeedsCheckBanner from '../components/NeedsCheckBanner.jsx'
 import { questionTitle, questionLabel } from '../utils/questionTitle.js'
@@ -28,17 +29,17 @@ function goalBadge(achieved) {
   )
 }
 
-function computeGoals(questions, scores, studentId) {
+function computeGoals(questions, scores, studentId, route) {
   // Group questions by learning_goal name; a goal is achieved when ALL applicable
   // questions in the group score >= their individual threshold.
   const groups = {}
   questions.forEach(q => {
-    if (!q.learning_goal || q.learning_goal_threshold == null) return
+    if (!isGoalQuestion(q)) return
     const sc = scores[`${studentId}|${q.id}`]
     if (sc && sc.excluded) return  // not applicable for this student's route
     if (!groups[q.learning_goal]) groups[q.learning_goal] = { total: 0, passed: 0 }
     groups[q.learning_goal].total++
-    if (sc && sc.points !== null && sc.points >= q.learning_goal_threshold) {
+    if (questionPassed(q, sc, route)) {
       groups[q.learning_goal].passed++
     }
   })
@@ -69,7 +70,7 @@ function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
   }
 
   const { achieved: goalsAchieved, total: goalsTotal } = student
-    ? computeGoals(questions, data.scores, student.id)
+    ? computeGoals(questions, data.scores, student.id, student.route)
     : { achieved: 0, total: 0 }
 
   return (
@@ -133,13 +134,14 @@ function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
           <tbody>
             {questions.map(q => {
               const sc = data.scores[`${student.id}|${q.id}`]
-              const isGoal = !!q.learning_goal && q.learning_goal_threshold != null
-              const achieved = isGoal && sc && !sc.excluded && sc.points !== null && sc.points >= q.learning_goal_threshold
+              const isGoal = isGoalQuestion(q)
+              const achieved = isGoal && questionPassed(q, sc, student.route)
               return (
                 <tr key={q.id} style={{ verticalAlign: 'top' }}>
                   <td>
                     <div style={{ fontWeight: 500 }}>{q.title && <span>{q.title}. </span>}<MathText text={q.description} /></div>
-                    {!sc?.excluded && <GoalRequirement question={q} fontSize={12} />}
+                    {!sc?.excluded && <GoalRequirement question={q} route={student.route} fontSize={12} />}
+                    {!sc?.excluded && <CriteriaChecks question={q} score={sc} fontSize={12} />}
                   </td>
                   <td>{q.domain || '—'}</td>
                   <td>
@@ -166,7 +168,7 @@ function StudentView({ data, selectedId, setSelectedId, grades, onEdit }) {
 
       {student && (
         <div style={{ marginTop: 20 }}>
-          <GoalSummary goals={learningGoalResults(data.questions, data.scores, student.id, student.version)} fontSize={13} />
+          <GoalSummary goals={learningGoalResults(data.questions, data.scores, student.id, student.version, student.route)} route={student.route} fontSize={13} />
         </div>
       )}
     </div>
@@ -202,12 +204,12 @@ function ClassView({ data }) {
   } : null
 
   const allVersions = data.versions?.length ? data.versions : ['A']
-  const goalQuestions = allVersions.flatMap(v => questionsFor(data.questions, v)).filter(q => q.learning_goal && q.learning_goal_threshold != null)
+  const goalQuestions = allVersions.flatMap(v => questionsFor(data.questions, v)).filter(isGoalQuestion)
   const hasGoals = goalQuestions.length > 0
 
   const studentGoals = {}
   data.students.forEach(s => {
-    studentGoals[s.id] = computeGoals(qsOf(data, s), data.scores, s.id)
+    studentGoals[s.id] = computeGoals(qsOf(data, s), data.scores, s.id, s.route)
   })
 
   const uniqueGoalNames = [...new Set(goalQuestions.map(q => q.learning_goal))]
@@ -294,7 +296,7 @@ function ClassView({ data }) {
           <tbody>
             {rows.map(row => {
               const q = row.q
-              const isGoal = !!q.learning_goal && q.learning_goal_threshold != null
+              const isGoal = isGoalQuestion(q)
               return (
                 <tr key={row.key}>
                   <td>
@@ -303,7 +305,7 @@ function ClassView({ data }) {
                     {row.merged && <span className="text-muted" style={{ fontSize: 11, marginLeft: 6 }}>(samengevoegd, tekst versie {q.version || 'A'})</span>}
                     {isGoal && (
                       <span style={{ marginLeft: 6, fontSize: 11, background: '#e8f0fc', color: '#1a6ecc', borderRadius: 3, padding: '1px 4px' }}>
-                        <MathText text={q.learning_goal} /> ≥{q.learning_goal_threshold}
+                        <MathText text={q.learning_goal} /> {criteriaOf(q) ? `${q.criteria.length} voorwaarden` : `≥${q.learning_goal_threshold}`}
                       </span>
                     )}
                     {(q.domain || q.pyramid_level) && (
@@ -317,11 +319,12 @@ function ClassView({ data }) {
                     const sq = row.cellQ(s)
                     if (!sq) return <td key={s.id} style={{ ...colStyle, background: '#fafafa' }} />
                     const sc = data.scores[`${s.id}|${sq.id}`]
-                    const sGoal = !!sq.learning_goal && sq.learning_goal_threshold != null
-                    const achieved = sGoal && sc && !sc.excluded && sc.points !== null && sc.points >= sq.learning_goal_threshold
+                    const sGoal = isGoalQuestion(sq)
+                    const achieved = sGoal && questionPassed(sq, sc, s.route)
                     return (
                       <td key={s.id} style={colStyle}>
                         <ScoreCell sc={sc} maxScore={sq.max_score} />
+                        {criteriaOf(sq) && checksSummary(sq, sc) && <div style={{ fontSize: 10, color: '#b91c1c' }}>{checksSummary(sq, sc)}</div>}
                         {sGoal && sc && !sc.excluded && sc.points !== null && goalBadge(achieved)}
                       </td>
                     )
