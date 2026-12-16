@@ -915,3 +915,24 @@ tr:hover td { background: #fafbfd; }
 
 /* Nakijken page: explanation of the grading modes */
 .grading-modes-info { flex: 1 1 320px; max-width: 520px; margin-bottom: 0; }
+
+/* Leerlingen naast elkaar: a leerling per column, a vraag per row */
+.matrix-table.matrix-flipped thead tr th, .matrix-table.matrix-flipped thead tr td { height: 34px; box-sizing: border-box; }
+.matrix-table.matrix-flipped thead td { position: sticky; top: 0; z-index: 2; background: #f7f9fc; }
+.matrix-table.matrix-flipped thead tr.mx-row2 th, .matrix-table.matrix-flipped thead tr.mx-row2 td { top: 34px; }
+.matrix-table.matrix-flipped thead tr.mx-row2 > * { border-bottom: 2px solid #c9d1de; }
+.matrix-table.matrix-flipped th { text-transform: none; letter-spacing: 0; vertical-align: middle; }
+.matrix-table.matrix-flipped .mx-label { position: sticky; left: 0; z-index: 1; background: #f3f5f9; width: 150px; min-width: 150px; max-width: 150px; padding: 4px 8px; text-align: left; font-weight: 600; color: #1e3a5f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.matrix-table.matrix-flipped .mx-allow { position: sticky; left: 150px; z-index: 1; background: #eef1f6; min-width: 90px; padding: 4px 8px; font-weight: 500; color: #555; font-size: 12px; text-align: left; border-right: 2px solid #c9d1de; }
+.matrix-table.matrix-flipped thead .mx-label, .matrix-table.matrix-flipped thead .mx-allow { z-index: 3; }
+.matrix-table.matrix-flipped th.mx-q { max-width: 150px; text-align: left; }
+.matrix-table.matrix-flipped th.mx-q .mx-qtitle { margin-right: 6px; }
+.matrix-table.matrix-flipped th.mx-q .mx-qdesc { display: inline; font-size: 10.5px; }
+.matrix-table.matrix-flipped td { min-width: 120px; max-width: 160px; }
+.matrix-table.matrix-flipped td.mx-student, .matrix-table.matrix-flipped td.mx-comment { min-width: 120px; }
+.matrix-table.matrix-flipped td.mx-ok, .matrix-table.matrix-flipped td.mx-warning, .matrix-table.matrix-flipped td.mx-student.mx-error { box-shadow: inset 0 -3px 0 #2e7d32; }
+.matrix-table.matrix-flipped td.mx-warning { box-shadow: inset 0 -3px 0 #e09b00; }
+.matrix-table.matrix-flipped td.mx-student.mx-error { box-shadow: inset 0 -3px 0 #c62828; }
+.matrix-table.matrix-flipped td.mx-comment { position: relative; height: 32px; }
+.matrix-table.matrix-flipped td.mx-comment input:focus { position: absolute; left: 0; top: 0; width: 340px; z-index: 4; box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+.matrix-table td.mx-skipped input { color: #999; }

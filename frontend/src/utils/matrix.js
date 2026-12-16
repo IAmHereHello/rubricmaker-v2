@@ -268,3 +268,10 @@ export function checkMatrix(rows, columns, students, versions) {
   out.warnings = out.problems.filter(p => p.level === 'warning').length
   return out
 }
+
+// Leerlingen naast elkaar: an Excel block with a leerling per column becomes a block
+// with a leerling per row (missing cells become empty).
+export function transposeGrid(grid) {
+  const w = Math.max(0, ...grid.map(r => r.length))
+  return Array.from({ length: w }, (_, j) => grid.map(r => r[j] ?? ''))
+}
