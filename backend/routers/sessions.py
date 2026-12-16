@@ -401,7 +401,8 @@ def save_matrix(id: int, body: MatrixSave, db: DBSession = Depends(get_db)):
     rows: per leerling the route, versie, points per vraag id of that versie (null = not
     filled in yet) and opmerking. Vragen outside the route are stored as n.v.t.
     remove: leerlingen whose row was emptied: their points, result, versie and opmerking in
-    this round go and they leave the stack (inhaler)."""
+    this round go and they leave the stack (inhaler).
+    close: False while automatisch opslaan; the stack is only closed by "Klaar"."""
     obj = db.query(SessionModel).filter(SessionModel.id == id).first()
     if not obj:
         raise HTTPException(404, "Sessie niet gevonden")
@@ -462,6 +463,7 @@ def save_matrix(id: int, body: MatrixSave, db: DBSession = Depends(get_db)):
                 changed = True
         given = {int(k): v for k, v in (row.scores or {}).items()}
         failed = {int(k) for k in (row.required_fail or [])}
+        untouched = set(row.keep or [])
         for q in qs:
             sc = existing.get(q.id)
             if route not in (q.routes or []):
@@ -470,6 +472,8 @@ def save_matrix(id: int, body: MatrixSave, db: DBSession = Depends(get_db)):
                 elif not sc.excluded:
                     sc.excluded = True
                     changed = True
+                continue
+            if q.id in untouched:
                 continue
             val = given.get(q.id)
             if val is not None and (val < 0 or val > q.max_score):
@@ -532,7 +536,8 @@ def save_matrix(id: int, body: MatrixSave, db: DBSession = Depends(get_db)):
         obj.versions = sorted(set(ticked), key=V.LETTERS.index)
     obj.student_order = order
     obj.dismissed_inhalers = dismissed
-    obj.stack_closed = True
+    if body.close:
+        obj.stack_closed = True
     db.commit()
     return get_session(id, db)
 
