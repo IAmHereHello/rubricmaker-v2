@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseClipboard, matchName, normalizeName, checkCell, headerMapping, questionColumns, allowedText, checkMatrix, commentOnlyNumbers } from '../utils/matrix.js'
+import { parseClipboard, matchName, normalizeName, checkCell, headerMapping, questionColumns, allowedText, checkMatrix, commentOnlyNumbers, transposeGrid } from '../utils/matrix.js'
 import { normalizeTest } from '../utils/versions.js'
 
 const klas = [
@@ -93,5 +93,12 @@ describe('kolommen en cellen', () => {
   it('flags a comment with only numbers', () => {
     expect(commentOnlyNumbers('3 4')).toBe(true)
     expect(commentOnlyNumbers('Goed, 3 fouten')).toBe(false)
+  })
+})
+
+describe('leerlingen naast elkaar', () => {
+  it('draait een plakblok om', () => {
+    const grid = parseClipboard('Naam\tAnna\tBram\n1a\t2\t3\n1b\t1\n')
+    expect(transposeGrid(grid)).toEqual([['Naam', '1a', '1b'], ['Anna', '2', '1'], ['Bram', '3', '']])
   })
 })

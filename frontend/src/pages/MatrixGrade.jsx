@@ -7,7 +7,7 @@ import MathText from '../components/MathText.jsx'
 import { hasVersions, testVersions, sessionVersions, BASE } from '../utils/versions.js'
 import {
   ROUTES, parseClipboard, matchName, questionColumns, allowedText, headerMapping,
-  checkMatrix, rowHasData, rowQuestion, checkCell,
+  checkMatrix, rowHasData, rowQuestion, checkCell, transposeGrid,
 } from '../utils/matrix.js'
 
 // Beoordelingen invoeren: paste names and points from Excel into a matrix (row per
@@ -21,6 +21,11 @@ const emptyRow = () => ({ key: newKey(), pasted: '', studentId: null, sure: fals
 const NAME_HEADERS = /^(naam|namen|leerling|leerlingen|name|student|achternaam|voornaam)$/i
 const VERSION_HEADERS = /^(versie|version|vs)$/i
 const COMMENT_HEADERS = /^(opmerking|opmerkingen|commentaar|feedback|notitie|notities)$/i
+const FLIP_KEY = 'rubricmaker.matrixFlipped'   // leerlingen naast elkaar, remembered on this device
+
+function readFlip() {
+  try { return localStorage.getItem(FLIP_KEY) === '1' } catch { return false }
+}
 
 export default function MatrixGrade() {
   const { id } = useParams()
@@ -35,6 +40,7 @@ export default function MatrixGrade() {
   const [saving, setSaving] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(null)   // [{id, name}] before saving
   const [showAll, setShowAll] = useState(false)
+  const [flipped, setFlipped] = useState(readFlip)   // true: leerling per kolom, vraag per rij
   const inputs = useRef({})   // `${rowKey}:${colKey}` -> input element
   const rowsRef = useRef([])
   rowsRef.current = rows
@@ -64,6 +70,12 @@ export default function MatrixGrade() {
 
   // Keyboard/paste columns, left to right
   const colKeys = useMemo(() => ['pasted', ...columns.map(c => `q${c.idx}`), 'comment'], [columns])
+
+  function toggleFlip() {
+    const next = !flipped
+    setFlipped(next)
+    try { localStorage.setItem(FLIP_KEY, next ? '1' : '0') } catch { /* private mode: not remembered */ }
+  }
 
   function updateRow(key, fn) {
     setRows(rs => rs.map(r => (r.key === key ? fn(r) : r)))
@@ -101,9 +113,12 @@ export default function MatrixGrade() {
   // ── Paste ──────────────────────────────────────────────────────────────────
   function handlePaste(e, rowIdx, colKey) {
     const text = e.clipboardData?.getData('text/plain') ?? ''
-    const grid = parseClipboard(text)
+    let grid = parseClipboard(text)
     if (!grid.length || (grid.length === 1 && grid[0].length === 1)) return   // one value: normal paste
     e.preventDefault()
+    // Leerlingen naast elkaar: the Excel block has a leerling per column, so turn it
+    // around and handle it like a normal block (kopregel = first column with vraagtitels).
+    if (flipped) grid = transposeGrid(grid)
     let data = grid
     let targetOf   // pasted column index -> colKey (or 'version')
     const ignored = []
@@ -134,7 +149,7 @@ export default function MatrixGrade() {
       const start = seq.indexOf(colKey)
       const w = Math.max(...grid.map(r => r.length))
       const extra = start + w - seq.length
-      if (extra > 0) ignored.push(`${extra} kolom${extra === 1 ? '' : 'men'} rechts`)
+      if (extra > 0) ignored.push(flipped ? `${extra} rij${extra === 1 ? '' : 'en'} onder` : `${extra} kolom${extra === 1 ? '' : 'men'} rechts`)
       targetOf = j => seq[start + j] ?? null
     }
     const width = Math.max(...grid.map(r => r.length))
@@ -159,7 +174,7 @@ export default function MatrixGrade() {
     setDirty(true)
     setNotice(ignored.length
       ? `Geplakt. Genegeerd: ${ignored.join(', ')}.`
-      : header ? 'Geplakt; kolommen gekoppeld op vraagtitel.' : '')
+      : header ? `Geplakt; ${flipped ? 'rijen' : 'kolommen'} gekoppeld op vraagtitel.` : '')
   }
 
   // ── Keyboard ───────────────────────────────────────────────────────────────
@@ -173,6 +188,19 @@ export default function MatrixGrade() {
   }
   function handleKey(e, rowIdx, colKey) {
     const c = colKeys.indexOf(colKey)
+    if (flipped) {
+      // Leerling per kolom: Enter = omlaag (volgende vraag), Tab = volgende leerling
+      if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        const up = e.key === 'ArrowUp' || (e.key === 'Enter' && e.shiftKey)
+        if (up) c > 0 ? focusCell(rowIdx, c - 1) : e.key === 'Enter' && rowIdx > 0 && focusCell(rowIdx - 1, colKeys.length - 1)
+        else c < colKeys.length - 1 ? focusCell(rowIdx, c + 1) : e.key === 'Enter' && focusCell(rowIdx + 1, 0)
+      } else if (e.key === 'Tab') {
+        e.preventDefault()
+        focusCell(e.shiftKey ? Math.max(0, rowIdx - 1) : rowIdx + 1, c)
+      }
+      return
+    }
     if (e.key === 'Enter') { e.preventDefault(); focusCell(e.shiftKey ? Math.max(0, rowIdx - 1) : rowIdx + 1, c) }
     else if (e.key === 'Tab') {
       e.preventDefault()
@@ -253,6 +281,91 @@ export default function MatrixGrade() {
   const listShown = showAll ? check.problems : [...errors, ...warnings].slice(0, 6)
   const ticked = sessionVersions(session, test)
 
+  // One cell of a leerling (r) for a field: 'pasted', 'student', 'route', 'version',
+  // 'comment' or a vraag column. Shared by both layouts; flipped puts a leerling per column.
+  function cellFor(field, r, rowIdx) {
+    const issues = check.rowIssues[r.key] || []
+    const reg = ck => el => { if (el) inputs.current[`${r.key}:${ck}`] = el; else delete inputs.current[`${r.key}:${ck}`] }
+    const data = rowHasData(r)
+    const skip = flipped && r.skip ? ' mx-skipped' : ''
+    const key = `${typeof field === 'string' ? field : `q${field.idx}`}:${r.key}`
+    const at = flipped ? { 'data-row': rowIdx } : {}
+    if (field === 'pasted') {
+      return (
+        <td key={key} {...at} className={(flipped ? 'mx-rec' : 'mx-sticky mx-name') + skip}>
+          <input ref={reg('pasted')} value={r.pasted} data-cell="pasted"
+            onChange={e => updateRow(r.key, x => withName(x, e.target.value))}
+            onPaste={e => handlePaste(e, rowIdx, 'pasted')} onKeyDown={e => handleKey(e, rowIdx, 'pasted')}
+            onFocus={e => e.target.select()} />
+        </td>
+      )
+    }
+    if (field === 'student') {
+      const nameLevel = r.skip ? 'skip' : !r.studentId ? (r.pasted || data ? 'error' : '') : issues.some(i => i.level === 'error') ? 'error' : (!r.sure && !r.manual && r.pasted) ? 'warning' : 'ok'
+      return (
+        <td key={key} {...at} className={`mx-student mx-${nameLevel}${skip}`} title={issues.map(i => i.msg).join('\n')}>
+          <select value={r.skip ? 'skip' : r.studentId ?? ''} data-cell="student"
+            onChange={e => updateRow(r.key, x => chooseStudent(x, e.target.value))}>
+            <option value="">{r.pasted || data ? 'Kies leerling…' : ''}</option>
+            <option value="skip">Overslaan</option>
+            {students.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </td>
+      )
+    }
+    if (field === 'route') {
+      return (
+        <td key={key} {...at} className={(r.studentId && !r.route ? 'mx-error' : '') + skip}>
+          {r.studentId ? (
+            <select value={r.route || ''} className={`mx-route mx-route-${r.route}`} data-cell="route"
+              onChange={e => updateRow(r.key, x => ({ ...x, route: e.target.value }))}>
+              {!r.route && <option value="">kies</option>}
+              {ROUTES.map(x => <option key={x} value={x}>{x}</option>)}
+            </select>
+          ) : null}
+        </td>
+      )
+    }
+    if (field === 'version') {
+      return (
+        <td key={key} {...at} className={(versions.includes(r.version || BASE) ? '' : 'mx-error') + skip}>
+          {(r.studentId || data) && (
+            <select value={r.version || BASE} data-cell="version"
+              onChange={e => updateRow(r.key, x => ({ ...x, version: e.target.value }))}>
+              {!versions.includes(r.version || BASE) && <option value={r.version}>{r.version}?</option>}
+              {versions.map(v => <option key={v} value={v}>{v}</option>)}
+            </select>
+          )}
+        </td>
+      )
+    }
+    if (field === 'comment') {
+      return (
+        <td key={key} {...at} className={`mx-comment ${issues.some(i => i.msg.includes('alleen getallen')) ? 'mx-empty' : ''}${skip}`}
+          title={flipped ? r.comment : undefined}>
+          <input ref={reg('comment')} value={r.comment} data-cell="comment"
+            onChange={e => updateRow(r.key, x => ({ ...x, comment: e.target.value }))}
+            onPaste={e => handlePaste(e, rowIdx, 'comment')} onKeyDown={e => handleKey(e, rowIdx, 'comment')}
+            onFocus={e => e.target.select()} />
+        </td>
+      )
+    }
+    const col = field
+    const q = rowQuestion(col, r)
+    const c = check.cells[`${r.key}:${col.idx}`]
+    const nvt = r.studentId && (!q || !(q.routes || []).includes(r.route))
+    const cls = c?.level === 'error' ? 'mx-error' : c?.level === 'empty' ? 'mx-empty' : nvt ? 'mx-nvt' : ''
+    return (
+      <td key={key} {...at} className={`mx-cell ${cls}${skip}`} title={c?.msg || (nvt ? 'n.v.t.' : '')}>
+        <input ref={reg(`q${col.idx}`)} value={r.cells[col.idx] ?? ''} data-cell={`q${col.idx}`}
+          inputMode="numeric" placeholder={nvt ? 'n.v.t.' : ''}
+          onChange={e => updateRow(r.key, x => ({ ...x, cells: { ...x.cells, [col.idx]: e.target.value } }))}
+          onPaste={e => handlePaste(e, rowIdx, `q${col.idx}`)} onKeyDown={e => handleKey(e, rowIdx, `q${col.idx}`)}
+          onFocus={e => e.target.select()} />
+      </td>
+    )
+  }
+
   return (
     <div className="page matrix-page" data-matrix-page>
       <div className="page-header" style={{ alignItems: 'flex-start' }}>
@@ -274,10 +387,26 @@ export default function MatrixGrade() {
         </div>
       </div>
 
-      <p className="text-muted" style={{ fontSize: 13, marginTop: -6, marginBottom: 12 }}>
-        Kopieer in Excel de namen met de punten erachter en plak ze in de eerste cel van <em>Geplakte naam</em>. Plak je de kopregel met vraagtitels mee,
-        dan worden de kolommen op titel gekoppeld. Enter = rij omlaag, Shift+Enter = omhoog, Tab = volgende kolom, Shift+Tab = vorige.
-      </p>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', marginTop: -6, marginBottom: 12 }}>
+        <p className="text-muted" style={{ fontSize: 13, margin: 0, flex: 1 }} data-matrix-help>
+          {flipped ? (
+            <>
+              Kopieer in Excel de namen met de punten eronder (een leerling per kolom) en plak ze in de eerste cel van <em>Geplakte naam</em>.
+              Plak je de kolom met vraagtitels mee, dan worden de rijen op titel gekoppeld. Enter = volgende vraag, Shift+Enter = vorige,
+              Tab = volgende leerling, Shift+Tab = vorige.
+            </>
+          ) : (
+            <>
+              Kopieer in Excel de namen met de punten erachter en plak ze in de eerste cel van <em>Geplakte naam</em>. Plak je de kopregel met vraagtitels mee,
+              dan worden de kolommen op titel gekoppeld. Enter = rij omlaag, Shift+Enter = omhoog, Tab = volgende kolom, Shift+Tab = vorige.
+            </>
+          )}
+        </p>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={toggleFlip} data-matrix-flip style={{ whiteSpace: 'nowrap' }}
+          title="Kolommen en rijen omdraaien">
+          ⇄ {flipped ? 'Leerlingen onder elkaar' : 'Leerlingen naast elkaar'}
+        </button>
+      </div>
 
       {error && <div className="alert alert-error">{error}</div>}
       {notice && <div className="alert alert-warning" style={{ fontSize: 13 }} data-matrix-notice>{notice}</div>}
@@ -325,101 +454,94 @@ export default function MatrixGrade() {
         </div>
       )}
       <div className="matrix-scroll">
-        <table className="matrix-table">
-          <thead>
-            <tr>
-              <th className="mx-sticky mx-name">Geplakte naam</th>
-              <th className="mx-student">Leerling</th>
-              <th>Route</th>
-              {versions && <th>Versie</th>}
-              {columns.map(c => (
-                <th key={c.idx} className="mx-q" title={c.description.replace(/\$/g, '')}>
-                  <div className="mx-qtitle">{c.title}</div>
-                  <div className="mx-qdesc"><MathText text={c.description} /></div>
-                </th>
-              ))}
-              <th className="mx-comment">Opmerking</th>
-            </tr>
-            <tr className="mx-allowed">
-              <th className="mx-sticky mx-name">Toegestaan</th>
-              <th></th>
-              <th></th>
-              {versions && <th>{ticked.join(', ')}</th>}
-              {columns.map(c => <th key={c.idx}>{allowedText(c, versions)}</th>)}
-              <th>tekst</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r, rowIdx) => {
-              const issues = check.rowIssues[r.key] || []
-              const nameLevel = r.skip ? 'skip' : !r.studentId ? (r.pasted || rowHasData(r) ? 'error' : '') : issues.some(i => i.level === 'error') ? 'error' : (!r.sure && !r.manual && r.pasted) ? 'warning' : 'ok'
-              const reg = ck => el => { if (el) inputs.current[`${r.key}:${ck}`] = el; else delete inputs.current[`${r.key}:${ck}`] }
-              const data = rowHasData(r)
-              return (
-                <tr key={r.key} data-row={rowIdx} className={r.skip ? 'mx-skipped' : ''}>
-                  <td className="mx-sticky mx-name">
-                    <input ref={reg('pasted')} value={r.pasted} data-cell="pasted"
-                      onChange={e => updateRow(r.key, x => withName(x, e.target.value))}
-                      onPaste={e => handlePaste(e, rowIdx, 'pasted')} onKeyDown={e => handleKey(e, rowIdx, 'pasted')}
-                      onFocus={e => e.target.select()} />
-                  </td>
-                  <td className={`mx-student mx-${nameLevel}`} title={issues.map(i => i.msg).join('\n')}>
-                    <select value={r.skip ? 'skip' : r.studentId ?? ''} data-cell="student"
-                      onChange={e => updateRow(r.key, x => chooseStudent(x, e.target.value))}>
-                      <option value="">{r.pasted || data ? 'Kies leerling…' : ''}</option>
-                      <option value="skip">Overslaan</option>
-                      {students.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                    </select>
-                  </td>
-                  <td className={r.studentId && !r.route ? 'mx-error' : ''}>
-                    {r.studentId ? (
-                      <select value={r.route || ''} className={`mx-route mx-route-${r.route}`} data-cell="route"
-                        onChange={e => updateRow(r.key, x => ({ ...x, route: e.target.value }))}>
-                        {!r.route && <option value="">kies</option>}
-                        {ROUTES.map(x => <option key={x} value={x}>{x}</option>)}
-                      </select>
-                    ) : null}
-                  </td>
-                  {versions && (
-                    <td className={versions.includes(r.version || BASE) ? '' : 'mx-error'}>
-                      {(r.studentId || data) && (
-                        <select value={r.version || BASE} data-cell="version"
-                          onChange={e => updateRow(r.key, x => ({ ...x, version: e.target.value }))}>
-                          {!versions.includes(r.version || BASE) && <option value={r.version}>{r.version}?</option>}
-                          {versions.map(v => <option key={v} value={v}>{v}</option>)}
-                        </select>
-                      )}
-                    </td>
-                  )}
-                  {columns.map(col => {
-                    const q = rowQuestion(col, r)
-                    const c = check.cells[`${r.key}:${col.idx}`]
-                    const nvt = r.studentId && (!q || !(q.routes || []).includes(r.route))
-                    const cls = c?.level === 'error' ? 'mx-error' : c?.level === 'empty' ? 'mx-empty' : nvt ? 'mx-nvt' : ''
-                    return (
-                      <td key={col.idx} className={`mx-cell ${cls}`} title={c?.msg || (nvt ? 'n.v.t.' : '')}>
-                        <input ref={reg(`q${col.idx}`)} value={r.cells[col.idx] ?? ''} data-cell={`q${col.idx}`}
-                          inputMode="numeric" placeholder={nvt ? 'n.v.t.' : ''}
-                          onChange={e => updateRow(r.key, x => ({ ...x, cells: { ...x.cells, [col.idx]: e.target.value } }))}
-                          onPaste={e => handlePaste(e, rowIdx, `q${col.idx}`)} onKeyDown={e => handleKey(e, rowIdx, `q${col.idx}`)}
-                          onFocus={e => e.target.select()} />
-                      </td>
-                    )
-                  })}
-                  <td className={`mx-comment ${issues.some(i => i.msg.includes('alleen getallen')) ? 'mx-empty' : ''}`}>
-                    <input ref={reg('comment')} value={r.comment} data-cell="comment"
-                      onChange={e => updateRow(r.key, x => ({ ...x, comment: e.target.value }))}
-                      onPaste={e => handlePaste(e, rowIdx, 'comment')} onKeyDown={e => handleKey(e, rowIdx, 'comment')}
-                      onFocus={e => e.target.select()} />
-                  </td>
+        {flipped ? (
+          <table className="matrix-table matrix-flipped" data-matrix-flipped>
+            <thead>
+              <tr>
+                <th className="mx-label">Geplakte naam</th>
+                <th className="mx-allow">Toegestaan</th>
+                {rows.map((r, rowIdx) => cellFor('pasted', r, rowIdx))}
+              </tr>
+              <tr className="mx-row2">
+                <th className="mx-label">Leerling</th>
+                <th className="mx-allow"></th>
+                {rows.map((r, rowIdx) => cellFor('student', r, rowIdx))}
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th className="mx-label">Route</th>
+                <th className="mx-allow"></th>
+                {rows.map((r, rowIdx) => cellFor('route', r, rowIdx))}
+              </tr>
+              {versions && (
+                <tr>
+                  <th className="mx-label">Versie</th>
+                  <th className="mx-allow">{ticked.join(', ')}</th>
+                  {rows.map((r, rowIdx) => cellFor('version', r, rowIdx))}
                 </tr>
-              )
-            })}
-          </tbody>
-        </table>
+              )}
+              {columns.map(c => (
+                <tr key={c.idx}>
+                  <th className="mx-label mx-q" title={c.description.replace(/\$/g, '')}>
+                    <span className="mx-qtitle">{c.title}</span>
+                    <span className="mx-qdesc"><MathText text={c.description} /></span>
+                  </th>
+                  <th className="mx-allow">{allowedText(c, versions)}</th>
+                  {rows.map((r, rowIdx) => cellFor(c, r, rowIdx))}
+                </tr>
+              ))}
+              <tr>
+                <th className="mx-label">Opmerking</th>
+                <th className="mx-allow">tekst</th>
+                {rows.map((r, rowIdx) => cellFor('comment', r, rowIdx))}
+              </tr>
+            </tbody>
+          </table>
+        ) : (
+          <table className="matrix-table">
+            <thead>
+              <tr>
+                <th className="mx-sticky mx-name">Geplakte naam</th>
+                <th className="mx-student">Leerling</th>
+                <th>Route</th>
+                {versions && <th>Versie</th>}
+                {columns.map(c => (
+                  <th key={c.idx} className="mx-q" title={c.description.replace(/\$/g, '')}>
+                    <div className="mx-qtitle">{c.title}</div>
+                    <div className="mx-qdesc"><MathText text={c.description} /></div>
+                  </th>
+                ))}
+                <th className="mx-comment">Opmerking</th>
+              </tr>
+              <tr className="mx-allowed">
+                <th className="mx-sticky mx-name">Toegestaan</th>
+                <th></th>
+                <th></th>
+                {versions && <th>{ticked.join(', ')}</th>}
+                {columns.map(c => <th key={c.idx}>{allowedText(c, versions)}</th>)}
+                <th>tekst</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, rowIdx) => (
+                <tr key={r.key} data-row={rowIdx} className={r.skip ? 'mx-skipped' : ''}>
+                  {cellFor('pasted', r, rowIdx)}
+                  {cellFor('student', r, rowIdx)}
+                  {cellFor('route', r, rowIdx)}
+                  {versions && cellFor('version', r, rowIdx)}
+                  {columns.map(col => cellFor(col, r, rowIdx))}
+                  {cellFor('comment', r, rowIdx)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
       <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-        <button className="btn btn-secondary btn-sm" onClick={() => setRows(rs => ensureRows(rs, rs.length + 5))}>+ 5 rijen</button>
+        <button className="btn btn-secondary btn-sm" onClick={() => setRows(rs => ensureRows(rs, rs.length + 5))} data-matrix-more>
+          {flipped ? '+ 5 kolommen' : '+ 5 rijen'}
+        </button>
         <Link to="/sessions/new" className="btn btn-secondary btn-sm">Terug naar Nakijken</Link>
       </div>
 
