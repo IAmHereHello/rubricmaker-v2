@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import * as api from '../api.js'
 import RouteBadge from '../components/RouteBadge.jsx'
 import { withSessionRoutes } from '../utils/gradingLogic.js'
+import { filterInhalers } from '../utils/inhalerSearch.js'
 
 export default function Inhalers() {
   const [sessions, setSessions] = useState([])
@@ -11,6 +12,7 @@ export default function Inhalers() {
   const [error, setError] = useState('')
   const [undoInfo, setUndoInfo] = useState(null)
   const undoTimerRef = useRef(null)
+  const [query, setQuery] = useState('')
 
   useEffect(() => {
     Promise.all([api.getSessions(), api.getStudents()])
@@ -52,6 +54,11 @@ export default function Inhalers() {
       })
       .filter(sess => sess.absentStudents.length > 0)
   }, [sessions, studentsByClass, students])
+
+  const visibleSessions = useMemo(
+    () => filterInhalers(sessionsWithInhalers, query),
+    [sessionsWithInhalers, query]
+  )
 
   async function handleDismiss(sessionId, studentId, studentName, testName) {
     try {
@@ -113,12 +120,31 @@ export default function Inhalers() {
         </div>
       )}
 
+      {sessionsWithInhalers.length > 0 && (
+        <div className="search-bar">
+          <input
+            type="text"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="Zoek op leerling, toets of klas"
+            aria-label="Zoek inhalers"
+          />
+          {query && (
+            <button type="button" className="search-clear" title="Zoekterm wissen" aria-label="Zoekterm wissen" onClick={() => setQuery('')}>×</button>
+          )}
+        </div>
+      )}
+
       {sessionsWithInhalers.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: 40, color: '#888' }}>
           Geen leerlingen te herkansen.
         </div>
+      ) : visibleSessions.length === 0 ? (
+        <div className="card" style={{ textAlign: 'center', padding: 40, color: '#888' }}>
+          Geen inhalers gevonden voor '{query.trim()}'.
+        </div>
       ) : (
-        sessionsWithInhalers.map(sess => (
+        visibleSessions.map(sess => (
           <div key={sess.id} className="card" style={{ marginBottom: 20 }}>
             <div style={{ marginBottom: 14 }}>
               <span style={{ fontWeight: 700, fontSize: 15, color: '#1e3a5f' }}>{sess.test_name}</span>
