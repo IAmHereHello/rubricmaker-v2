@@ -11,7 +11,7 @@ export const GRADING_MODES = [
   },
   {
     name: 'Beoordelingen invoeren',
-    text: 'Voor toetsen die je al hebt nagekeken. Je krijgt een tabel met een rij per leerling en een kolom per vraag, en plakt namen en punten zo uit Excel. De rubricmaker herkent de namen en waarschuwt bij punten die niet kunnen.',
+    text: 'Voor toetsen die je al hebt nagekeken. Je krijgt een tabel met een rij per leerling en een kolom per vraag, en plakt namen en punten zo uit Excel. De rubricmaker herkent de namen, waarschuwt bij punten die niet kunnen en slaat automatisch op.',
   },
   {
     name: 'Grote opdracht',

@@ -265,11 +265,13 @@ class MatrixRow(BaseModel):
     version: Optional[str] = None
     scores: Dict[str, Optional[int]] = {}   # vraag id -> points (None = not filled in yet)
     required_fail: List[str] = []           # voorwaarden-vragen (ids) pasted with "f": a verplichte voorwaarde fout
+    keep: List[int] = []                    # vraag ids whose stored score stays untouched (cell with a red error during autosave)
     comment: Optional[str] = None
 
 class MatrixSave(BaseModel):
     rows: List[MatrixRow] = []
     remove: List[int] = []
+    close: bool = True   # False for automatisch opslaan: the stack stays open until "Klaar"
 
 class StudentCommentUpdate(BaseModel):
     comment: str = ""
