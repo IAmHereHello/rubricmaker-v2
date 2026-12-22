@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import * as api from '../api.js'
+import ShortcutsButton, { useBindings } from '../components/ShortcutsButton.jsx'
+import { comboLabel, matches } from '../utils/shortcuts.js'
 import RouteBadge from '../components/RouteBadge.jsx'
 import CijferInput from '../components/CijferInput.jsx'
 import StarInput from '../components/StarInput.jsx'
@@ -47,6 +49,12 @@ export default function InhalerGrade() {
   const [reviewSaving, setReviewSaving] = useState(false)
   const [editKey, setEditKey] = useState(null)
   const [editVal, setEditVal] = useState('')
+
+  // Opmerking bij de open vraag
+  const [commentVal, setCommentVal] = useState('')
+  const [showComment, setShowComment] = useState(false)
+  const commentInputRef = useRef(null)
+  const bindings = useBindings()
 
   const scoreInputRef = useRef(null)
   const editRef       = useRef(null)
@@ -160,9 +168,15 @@ export default function InhalerGrade() {
   const checksTouchedRef = useRef(false)
   useEffect(() => {
     if (!currentQuestion || !student) return
-    setChecksVal(defaultChecks(currentQuestion, scoreMap[`${currentQuestion.id}-${student.id}`]))
+    const existing = scoreMap[`${currentQuestion.id}-${student.id}`]
+    setChecksVal(defaultChecks(currentQuestion, existing))
     checksTouchedRef.current = false
+    setCommentVal(existing?.comment || '')
+    setShowComment(false)
   }, [currentQuestion?.id, student?.id])   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (showComment) commentInputRef.current?.focus()
+  }, [showComment])
   const [versionBusy, setVersionBusy] = useState(false)
   const [versionNotice, setVersionNotice] = useState('')
   const [pendingVersion, setPendingVersion] = useState(null)   // asks "wil je wisselen?"
@@ -241,14 +255,21 @@ export default function InhalerGrade() {
       const key = `${currentQuestion.id}-${student.id}`
       const existing = scoreMap[key]
       const graded = existing && !existing.excluded && existing.points !== null && existing.points !== undefined
-      if (checksVal === null || checksVal.some(v => v === null || v === undefined)) return
       if (!advance && !graded && !checksTouchedRef.current) return
+      const comment = commentVal.trim() || null
+      let body
+      if (checksVal === null) {
+        // A pasted count that was not touched only saves a new opmerking
+        if (!graded || (existing.comment || null) === comment) return
+        body = { points: existing.points, comment }
+      } else {
+        if (checksVal.some(v => v === null || v === undefined)) return
+        body = { points: checksVal.filter(Boolean).length, checks: checksVal, comment }
+      }
       setSaving(true)
       try {
         const saved = await api.upsertScore({
-          session_id: parseInt(id), student_id: student.id, question_id: currentQuestion.id,
-          points: checksVal.filter(Boolean).length, checks: checksVal, excluded: false,
-          comment: existing?.comment ?? null,
+          session_id: parseInt(id), student_id: student.id, question_id: currentQuestion.id, excluded: false, ...body,
         })
         setScoreMap(prev => ({ ...prev, [key]: saved }))
       } finally {
@@ -268,11 +289,24 @@ export default function InhalerGrade() {
         question_id: currentQuestion.id,
         points,
         excluded: false,
-        comment: scoreMap[key]?.comment ?? null,
+        comment: commentVal.trim() || null,
       })
       setScoreMap(prev => ({ ...prev, [key]: saved }))
     } finally {
       setSaving(false)
+    }
+  }
+
+  // Keys in the punten field (also of a voorwaarden-vraag)
+  function handleScoreKey(e) {
+    if (e.key === 'Enter' || e.key === 'ArrowRight') handleAdvance()
+    else if (e.key === 'ArrowLeft') handleBack()
+    else if (matches(e, bindings, 'comment')) { e.preventDefault(); setShowComment(v => !v) }
+    else if (matches(e, bindings, 'max')) {
+      e.preventDefault()
+      const crit = criteriaOf(currentQuestion)
+      if (crit) { checksTouchedRef.current = true; setChecksVal(crit.map(() => true)) }
+      else setInputVal(String(currentQuestion.max_score))
     }
   }
 
@@ -602,6 +636,7 @@ export default function InhalerGrade() {
   // ── Grading render ────────────────────────────────────────────────────────────
   return (
     <div className="page" style={{ maxWidth: 1040, marginLeft: 'auto', marginRight: 'auto' }}>
+      <div className="shortcut-bar"><ShortcutsButton mode="inhaler" criteria={test.questions.some(q => criteriaOf(q))} /></div>
       {error && <div className="alert alert-error">{error}</div>}
       {switchDialog}
 
@@ -640,15 +675,12 @@ export default function InhalerGrade() {
             )}
           </div>
 
-          <div className="grade-score-row">
+          <div className="grade-score-row" style={{ marginBottom: showComment ? 8 : undefined }}>
             {criteriaOf(currentQuestion) ? (
               <CriteriaInput inputRef={scoreInputRef} question={currentQuestion} route={student.route}
                 checks={checksVal} score={scoreMap[`${currentQuestion.id}-${student.id}`]}
                 onChange={c => { checksTouchedRef.current = true; setChecksVal(c) }}
-                onKey={e => {
-                  if (e.key === 'Enter' || e.key === 'ArrowRight') handleAdvance()
-                  if (e.key === 'ArrowLeft') handleBack()
-                }} />
+                onKey={handleScoreKey} />
             ) : (<>
             <input
               ref={scoreInputRef}
@@ -658,15 +690,31 @@ export default function InhalerGrade() {
               max={currentQuestion.max_score}
               value={inputVal}
               onChange={e => setInputVal(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === 'ArrowRight') handleAdvance()
-                if (e.key === 'ArrowLeft') handleBack()
-              }}
+              onKeyDown={handleScoreKey}
             />
             <span className="grade-score-max">/ {currentQuestion.max_score}</span>
             </>)}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowComment(v => !v)} data-comment
+              title={`Opmerking toevoegen (${comboLabel(bindings.comment)})`}>
+              {commentVal ? '💬 opmerking' : '+ opmerking'}
+            </button>
             {saving && <span className="text-muted">Opslaan...</span>}
           </div>
+
+          {showComment && (
+            <div style={{ marginBottom: 24 }}>
+              <input ref={commentInputRef} type="text" value={commentVal} onChange={e => setCommentVal(e.target.value)}
+                placeholder="Opmerking voor deze leerling (optioneel)…" style={{ width: '100%' }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') handleAdvance()
+                  if (e.key === 'Escape' || (bindings.comment.startsWith('mod+') && matches(e, bindings, 'comment'))) {
+                    e.preventDefault()
+                    setShowComment(false)
+                    scoreInputRef.current?.focus()
+                  }
+                }} />
+            </div>
+          )}
 
           <div className="grade-nav-buttons">
             <button className="btn btn-secondary" onClick={handleBack} disabled={prevApplicableIdx < 0}>

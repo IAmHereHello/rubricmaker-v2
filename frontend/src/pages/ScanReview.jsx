@@ -2,6 +2,7 @@ import { criteriaOf } from '../utils/criteria.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api.js'
+import ShortcutsButton from '../components/ShortcutsButton.jsx'
 import RouteBadge from '../components/RouteBadge.jsx'
 import RoutePicker from '../components/RoutePicker.jsx'
 import VersionPicker from '../components/VersionPicker.jsx'
@@ -421,9 +422,12 @@ export default function ScanReview() {
             {' · '}bewaard bij Lopende sessies, je kunt later verder.
           </div>
         </div>
-        {groups.length > 0 && (
-          <button className="btn btn-secondary btn-sm" onClick={() => setShowRounds(v => !v)}>Nakijkrondes {showRounds ? '▲' : '▼'}</button>
-        )}
+        <div className="gap-8">
+          {groups.length > 0 && (
+            <button className="btn btn-secondary btn-sm" onClick={() => setShowRounds(v => !v)}>Nakijkrondes {showRounds ? '▲' : '▼'}</button>
+          )}
+          <ShortcutsButton mode={isOpdracht ? 'scanOpdracht' : 'scan'} criteria={!!vtest?.questions?.some(q => criteriaOf(q))} />
+        </div>
       </div>
 
       <div style={{ height: 6, background: '#e5e7eb', borderRadius: 3, marginBottom: 14 }}>

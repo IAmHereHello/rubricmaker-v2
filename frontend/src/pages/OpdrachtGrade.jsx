@@ -2,7 +2,8 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import * as api from '../api.js'
 import RouteBadge from '../components/RouteBadge.jsx'
-import OpdrachtCriterion from '../components/OpdrachtCriterion.jsx'
+import OpdrachtCriterion, { focusFirstCriterion } from '../components/OpdrachtCriterion.jsx'
+import ShortcutsButton from '../components/ShortcutsButton.jsx'
 import { gradeLabel } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
 import {
@@ -91,6 +92,7 @@ export default function OpdrachtGrade({ sessionId }) {
   const [roundTab, setRoundTab] = useState(null)
   const [editMembers, setEditMembers] = useState(null)
   const nameRef = useRef(null)
+  const levelQueue = useRef(Promise.resolve())
 
   const groupParam = searchParams.get('group') ? parseInt(searchParams.get('group')) : null
   const studentParam = searchParams.get('student') ? parseInt(searchParams.get('student')) : null
@@ -111,6 +113,12 @@ export default function OpdrachtGrade({ sessionId }) {
   }, [data, sessionId])
 
   useEffect(() => { setEditMembers(null) }, [groupParam])
+
+  // Opening a poster or leerling: the keyboard starts on the first onderdeel that is still open
+  const loaded = !!data
+  useEffect(() => {
+    if (loaded && (groupParam || studentParam)) focusFirstCriterion()
+  }, [loaded, groupParam, studentParam, partParam])
 
   const byId = useMemo(() => Object.fromEntries((data?.students || []).map(s => [s.id, s])), [data])
   const groupById = useMemo(() => Object.fromEntries((data?.groups || []).map(g => [g.id, g])), [data])
@@ -155,10 +163,12 @@ export default function OpdrachtGrade({ sessionId }) {
   const indSections = sections.filter(s => partOf(s) === 'individueel' && (s.criteria || []).length)
 
   // ── Level setters ───────────────────────────────────────────────────────────
+  // One at a time: with the keyboard the next choice can come before the last one is saved
+  const queued = fn => (levelQueue.current = levelQueue.current.then(() => run(fn)))
   const setGroupLevel = (groupId, cid, patch) =>
-    run(() => api.setOpdrachtLevel(sessionId, { group_id: groupId, criterion_id: cid, ...patch }))
+    queued(() => api.setOpdrachtLevel(sessionId, { group_id: groupId, criterion_id: cid, ...patch }))
   const setStudentLevel = (sid, cid, patch) =>
-    run(() => api.setOpdrachtLevel(sessionId, { student_id: sid, criterion_id: cid, ...patch }))
+    queued(() => api.setOpdrachtLevel(sessionId, { student_id: sid, criterion_id: cid, ...patch }))
 
   // ── Empty rubric ────────────────────────────────────────────────────────────
   if (!data.parts_present.length) {
@@ -276,7 +286,7 @@ export default function OpdrachtGrade({ sessionId }) {
             </div>
             <h1 style={{ marginTop: 4 }}>Groep {group.order + 1}</h1>
           </div>
-          {backLink}
+          <div className="gap-8"><ShortcutsButton mode="opdracht" />{backLink}</div>
         </div>
         {error && <div className="alert alert-error">{error}</div>}
 
@@ -372,9 +382,11 @@ export default function OpdrachtGrade({ sessionId }) {
               ))}
             </div>
           </div>
-          {from ? backLink : (
-            <button className="btn btn-primary" onClick={backToStack}>Klaar, volgende poster →</button>
-          )}
+          <span data-opd-done>
+            {from ? backLink : (
+              <button className="btn btn-primary" onClick={backToStack}>Klaar, volgende poster →</button>
+            )}
+          </span>
         </div>
       </div>
     )
@@ -408,7 +420,7 @@ export default function OpdrachtGrade({ sessionId }) {
             </h1>
             <div style={{ marginTop: 6 }}><GradeTag summary={summary} /></div>
           </div>
-          {backLink}
+          <div className="gap-8"><ShortcutsButton mode="opdracht" />{backLink}</div>
         </div>
         {error && <div className="alert alert-error">{error}</div>}
 
@@ -499,9 +511,11 @@ export default function OpdrachtGrade({ sessionId }) {
 
         <div className="card" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <div style={{ flex: 1 }}><GradeTag summary={summary} /></div>
-          {from ? backLink : (
-            <button className="btn btn-primary" onClick={backToStack}>Klaar, volgende →</button>
-          )}
+          <span data-opd-done>
+            {from ? backLink : (
+              <button className="btn btn-primary" onClick={backToStack}>Klaar, volgende →</button>
+            )}
+          </span>
         </div>
       </div>
     )
@@ -566,6 +580,7 @@ export default function OpdrachtGrade({ sessionId }) {
 
   return (
     <div className="page" style={{ maxWidth: 1040 }}>
+      <div className="shortcut-bar"><ShortcutsButton mode="opdrachtNames" /></div>
       {error && <div className="alert alert-error">{error}</div>}
 
       {allClosed && (
