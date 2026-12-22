@@ -1,6 +1,7 @@
 """Claude-connector (MCP + OAuth). Run from the repo root: python -m pytest backend/tests"""
 import base64
 import hashlib
+import html
 import re
 import secrets
 import time
@@ -80,6 +81,14 @@ def auth_params(client_id, challenge, redirect=CLAUDE_CB, **extra):
     return {k: v for k, v in p.items() if v is not None}
 
 
+def back_url(r):
+    """The address the page after the consent form sends the browser to."""
+    assert r.status_code == 200, r.text
+    url = html.unescape(re.search(r'<meta http-equiv="refresh" content="0;url=([^"]+)">', r.text).group(1))
+    assert html.unescape(re.search(r'<a href="([^"]+)">', r.text).group(1)) == url
+    return url
+
+
 def get_code(c, client_id, challenge, redirect=CLAUDE_CB):
     r = c.get("/oauth/authorize", params=auth_params(client_id, challenge, redirect),
               headers={"Cf-Access-Jwt-Assertion": access_jwt()})
@@ -88,8 +97,10 @@ def get_code(c, client_id, challenge, redirect=CLAUDE_CB):
     nonce = re.search(r'name="nonce" value="([^"]+)"', r.text).group(1)
     r = c.post("/oauth/authorize", data={"nonce": nonce, "keuze": "toestaan"},
                headers={"Cf-Access-Jwt-Assertion": access_jwt()}, follow_redirects=False)
-    assert r.status_code == 302
-    loc = urlsplit(r.headers["location"])
+    # No redirect: Chrome blocks a redirect to another site after a form post (CSP form-action 'self').
+    url = back_url(r)
+    assert url.startswith(redirect + "?")
+    loc = urlsplit(url)
     q = parse_qs(loc.query)
     assert q["state"] == ["st8"]
     return q["code"][0]
@@ -281,7 +292,7 @@ def test_nonce_is_single_use_and_deny_works(client):
     r = client.get("/oauth/authorize", params=auth_params(client_id, challenge), headers=h)
     nonce = re.search(r'name="nonce" value="([^"]+)"', r.text).group(1)
     r = client.post("/oauth/authorize", data={"nonce": nonce, "keuze": "weigeren"}, headers=h, follow_redirects=False)
-    assert r.status_code == 302 and "error=access_denied" in r.headers["location"]
+    assert "error=access_denied" in back_url(r)
     r = client.post("/oauth/authorize", data={"nonce": nonce, "keuze": "toestaan"}, headers=h, follow_redirects=False)
     assert r.status_code == 400
 
