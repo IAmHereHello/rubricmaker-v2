@@ -10,6 +10,10 @@ export const UPDATES = [
     text: 'Op de pagina Rapporten staan de toetsen nu per klas, met bovenaan knoppen om op leerjaar te filteren. Een klas kun je inklappen; de app onthoudt dat. Bij Inhalers staat een zoekbalk: zoek op naam van een leerling, toets of klas.',
   },
   {
+    id: 'matrix-automatisch-opslaan', date: '2026-12-22', title: 'Beoordelingen invoeren slaat automatisch op',
+    text: 'Wat je typt of plakt wordt na een paar seconden vanzelf opgeslagen. Naast de knop zie je wanneer het voor het laatst is opgeslagen. De knop Opslaan heet nu Klaar: die rondt de invoer af en brengt je naar de controleronde. Lukt opslaan even niet, dan zie je Niet opgeslagen en probeert de app het opnieuw.',
+  },
+  {
     id: 'shortcuts-en-updatelog', date: '2026-12-22', title: 'Shortcuts en Wat is er nieuw',
     text: 'Elke nakijkmodus heeft rechtsboven een knop Shortcuts. Daar zie je welke toetsen werken en kun je een deel aanpassen. Nieuw zijn M voor de maximale punten, I voor inhaler, N voor de namenlijst en ? voor het overzicht. Een Grote opdracht kijk je nu na met 1, 2, 3 en Enter. Bij Inhalers kun je een opmerking per vraag typen. Wat er in de app verandert lees je voortaan hier.',
   },
