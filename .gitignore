@@ -35,3 +35,6 @@ npm-debug.log*
 # Scan-import pages (student data)
 scans/
 backend/scans/
+
+# Claude-connector settings (e-mail, Access AUD tag)
+claude-connector.conf

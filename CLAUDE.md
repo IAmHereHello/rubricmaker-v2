@@ -5,6 +5,11 @@
 - **Frontend**: React 18 + Vite, under `frontend/`
 - **Deployment**: Raspberry Pi; served over HTTPS via Tailscale cert (see `update.sh`)
 
+## Update log ("Wat is er nieuw") and shortcuts
+
+- Every change a teacher can see gets an entry at the top of `UPDATES` in `frontend/src/updates.js`, in the same PR: plain Dutch, unique `id`, date it goes live. Skip technical repairs and things colleagues can't use. The log is public: no student data.
+- New or changed keys in a nakijkmodus also go in `MODES` / `ACTIONS` in `frontend/src/utils/shortcuts.js`, so the Shortcuts popup stays correct.
+
 ## Database migration safety — READ BEFORE TOUCHING models.py
 
 The production database lives at `backend/rubricgrader.db` on the Raspberry Pi and contains live student data that cannot be recreated automatically.

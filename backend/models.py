@@ -330,3 +330,69 @@ class ScanImport(Base):
     done_count = Column(Integer, nullable=False, default=0)
     total_count = Column(Integer, nullable=False, default=0)
     state = Column(JSON, nullable=False)
+
+
+# ── Claude-connector (MCP + OAuth, see backend/connector/) ─────────────────────
+# New tables, so create_all() adds them; no migration needed.
+
+class ClaudeItem(Base):
+    """Something Claude added through the connector, by its fixed bron_id. The row stays when
+    the teacher deletes the toets or vraag later, so Claude never adds it again."""
+    __tablename__ = "claude_items"
+    __table_args__ = (UniqueConstraint("kind", "bron_id", name="uq_claude_item"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    kind = Column(String, nullable=False)        # "toets" | "vraag"
+    bron_id = Column(String, nullable=False)
+    object_id = Column(Integer, nullable=True)   # Test.id or Question.id
+    test_id = Column(Integer, nullable=True, index=True)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class ClaudeLog(Base):
+    """Logboek of every action through the connector (actor "claude") and of koppelingen."""
+    __tablename__ = "claude_log"
+
+    id = Column(Integer, primary_key=True, index=True)
+    at = Column(DateTime, server_default=func.now())
+    actor = Column(String, nullable=False)       # "claude" | "eigenaar" | "systeem"
+    action = Column(String, nullable=False)
+    details = Column(JSON, nullable=True)
+
+
+class OAuthClient(Base):
+    """A client registered through dynamic registration (claude.ai or Claude Code)."""
+    __tablename__ = "oauth_clients"
+
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(String, nullable=False, unique=True, index=True)
+    client_name = Column(String, nullable=False, default="")
+    redirect_uris = Column(JSON, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class OAuthCode(Base):
+    """Authorization code, stored only as sha256 hash; single use, 10 minutes."""
+    __tablename__ = "oauth_codes"
+
+    code_hash = Column(String, primary_key=True)
+    client_id = Column(String, nullable=False, index=True)
+    redirect_uri = Column(String, nullable=False)
+    code_challenge = Column(String, nullable=False)
+    scope = Column(String, nullable=False, default="")
+    expires_at = Column(DateTime, nullable=False)
+    used = Column(Boolean, nullable=False, default=False)
+
+
+class OAuthToken(Base):
+    """Access (1 hour) or refresh token (90 days), stored only as sha256 hash."""
+    __tablename__ = "oauth_tokens"
+
+    token_hash = Column(String, primary_key=True)
+    kind = Column(String, nullable=False)        # "access" | "refresh"
+    client_id = Column(String, nullable=False, index=True)
+    scope = Column(String, nullable=False, default="")
+    expires_at = Column(DateTime, nullable=False)
+    revoked = Column(Boolean, nullable=False, default=False)
+    used = Column(Boolean, nullable=False, default=False)   # refresh token already swapped for a new one
+    created_at = Column(DateTime, server_default=func.now())

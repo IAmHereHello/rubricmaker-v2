@@ -1,3 +1,5 @@
+import ShortcutsButton, { useBindings } from '../components/ShortcutsButton.jsx'
+import { comboLabel, matches } from '../utils/shortcuts.js'
 import CriteriaInput, { defaultChecks } from '../components/CriteriaInput.jsx'
 import { criteriaOf } from '../utils/criteria.js'
 import { useState, useEffect, useMemo, useRef } from 'react'
@@ -73,6 +75,8 @@ export default function Grade() {
   const revisitedRef = useRef(new Set())
   const scoreInputRef = useRef(null)
   const commentInputRef = useRef(null)
+  const bindings = useBindings()
+  const [askInhaler, setAskInhaler] = useState(false)   // "wordt inhaler?" is showing
 
   // Q1 type-select state
   const [q1Mode, setQ1Mode] = useState(false)
@@ -341,6 +345,7 @@ export default function Grade() {
     checksTouchedRef.current = false
     setCommentVal(existing?.comment || '')
     setShowComment(false)
+    setAskInhaler(false)
   }, [qIdx, sIdx, currentQuestion?.id, currentStudent?.id, currentStudent?.version])
 
   // Focus the comment input when it's opened
@@ -489,6 +494,32 @@ export default function Grade() {
 
   function toggleComment() {
     setShowComment(v => !v)
+  }
+
+  // Keys in the punten field (also of a voorwaarden-vraag)
+  function handleScoreKey(e) {
+    if (e.key === 'Enter' || e.key === 'ArrowRight') { isLastStudent ? handleNextQuestion() : handleNext(); return }
+    if (e.key === 'ArrowLeft') { handlePrev(); return }
+    if (matches(e, bindings, 'comment')) { e.preventDefault(); toggleComment() }
+    else if (matches(e, bindings, 'max')) {
+      e.preventDefault()
+      const crit = criteriaOf(currentQuestion)
+      if (crit) { checksTouchedRef.current = true; setChecksVal(crit.map(() => true)) }
+      else setInputVal(String(currentQuestion.max_score))
+    }
+    else if (matches(e, bindings, 'inhaler')) { e.preventDefault(); if (canBeInhaler) setAskInhaler(true) }
+    else if (matches(e, bindings, 'names')) { e.preventDefault(); if (canGoToNames && !saving) backToVNames() }
+  }
+
+  // Keys in the punten field of vraag 1 (typing in the stack)
+  function handleQ1ScoreKey(e, q1) {
+    if (e.key === 'Enter') handleQ1Submit()
+    else if (matches(e, bindings, 'max')) {
+      e.preventDefault()
+      const crit = criteriaOf(q1)
+      if (crit) setQ1Checks(crit.map(() => true))
+      else setQ1ScoreVal(String(q1.max_score))
+    }
   }
 
   // Vraag number qi: n.v.t. rows for students whose versie has it outside their route
@@ -1177,7 +1208,11 @@ export default function Grade() {
     : isVertical ? vPos === vQIndices.length - 1 : sIdx === applicableStudents.length - 1
   const isLastQuestion = fixQueue ? true : isVertical ? false : qIdx === test?.questions.length - 1
 
+  const canBeInhaler = !fixQueue && !!currentStudent && !hasPoints(currentStudent) && inputVal === ''
+  const canGoToNames = isVertical && !fixQueue && !session?.stack_closed
+
   if (!test || !session) return <div className="page"><p>Laden...</p></div>
+  const anyCriteria = (test.allQuestions || test.questions).some(q => criteriaOf(q))
 
   if (done) {
     if (test.grading_method) {
@@ -1205,6 +1240,7 @@ export default function Grade() {
     const enteredCount = session.student_order?.length || 0
     return (
       <div className="page" style={{ maxWidth: 1040, marginLeft: 'auto', marginRight: 'auto' }}>
+        <div className="shortcut-bar"><ShortcutsButton mode="names" /></div>
         {error && <div className="alert alert-error">{error}</div>}
         {skipNotice && (
           <div className="alert" style={{ background: '#fff3cd', border: '1px solid #ffc107', borderRadius: 6, padding: '10px 14px', marginBottom: 12, color: '#856404' }}>
@@ -1359,6 +1395,7 @@ export default function Grade() {
 
     return (
       <div className="page" style={{ maxWidth: 1040, marginLeft: 'auto', marginRight: 'auto' }}>
+        <div className="shortcut-bar"><ShortcutsButton mode="first" criteria={anyCriteria} /></div>
         {error && <div className="alert alert-error">{error}</div>}
         <RouteNotice text={routeNotice} onClose={() => setRouteNotice('')} />
 
@@ -1454,7 +1491,7 @@ export default function Grade() {
                     <>
                       <CriteriaInput inputRef={q1ScoreRef} question={q1} route={q1SelectedStudent.route}
                         checks={q1Checks} onChange={setQ1Checks}
-                        onKey={e => { if (e.key === 'Enter') handleQ1Submit() }} />
+                        onKey={e => handleQ1ScoreKey(e, q1)} />
                       <button className="btn btn-primary" onClick={handleQ1Submit} disabled={q1Saving}>
                         {q1Saving ? 'Opslaan…' : 'Opslaan →'}
                       </button>
@@ -1469,7 +1506,7 @@ export default function Grade() {
                         max={q1.max_score}
                         value={q1ScoreVal}
                         onChange={e => setQ1ScoreVal(e.target.value)}
-                        onKeyDown={e => { if (e.key === 'Enter') handleQ1Submit() }}
+                        onKeyDown={e => handleQ1ScoreKey(e, q1)}
                       />
                       <span className="grade-score-max">/ {q1.max_score}</span>
                       <button
@@ -1617,6 +1654,7 @@ export default function Grade() {
 
   return (
     <div className="page" style={{ maxWidth: 1040, marginLeft: 'auto', marginRight: 'auto' }}>
+      <div className="shortcut-bar"><ShortcutsButton mode={isVertical ? 'vertical' : 'horizontal'} criteria={anyCriteria} /></div>
       {error && <div className="alert alert-error">{error}</div>}
       {skipNotice && (
         <div className="alert" style={{ background: '#fff3cd', border: '1px solid #ffc107', borderRadius: 6, padding: '10px 14px', marginBottom: 12, color: '#856404' }}>
@@ -1665,8 +1703,9 @@ export default function Grade() {
                 pointCount={Object.values(scores).filter(x => x.student_id === pendingSwitch.student.id && x.points !== null && x.points !== undefined && !x.excluded).length}
                 busy={routeBusy} onChoose={confirmVersionSwitch} onCancel={() => setPendingSwitch(null)} />
             )}
-            {!fixQueue && !hasPoints(currentStudent) && inputVal === '' && (
-              <InhalerButton name={currentStudent.name} onConfirm={() => handleMakeInhaler(currentStudent)} />
+            {canBeInhaler && (
+              <InhalerButton name={currentStudent.name} ask={askInhaler} hint={comboLabel(bindings.inhaler)}
+                setAsk={v => { setAskInhaler(v); if (!v) scoreInputRef.current?.focus() }} onConfirm={() => handleMakeInhaler(currentStudent)} />
             )}
             <span className="grade-progress">
               {fixQueue
@@ -1695,12 +1734,7 @@ export default function Grade() {
             {criteriaOf(currentQuestion) ? (
               <CriteriaInput inputRef={scoreInputRef} question={currentQuestion} route={currentStudent.route}
                 checks={checksVal} score={scores[scoreKey(currentQuestion.id, currentStudent.id)]} onChange={c => { checksTouchedRef.current = true; setChecksVal(c) }}
-                onKey={e => {
-                  if (e.key === 'Enter') isLastStudent ? handleNextQuestion() : handleNext()
-                  if (e.key === 'ArrowRight') isLastStudent ? handleNextQuestion() : handleNext()
-                  if (e.key === 'ArrowLeft') handlePrev()
-                  if ((e.ctrlKey || e.metaKey) && e.key === '/') { e.preventDefault(); toggleComment() }
-                }} />
+                onKey={handleScoreKey} />
             ) : (<>
             <input
               ref={scoreInputRef}
@@ -1710,12 +1744,7 @@ export default function Grade() {
               max={currentQuestion.max_score}
               value={inputVal}
               onChange={e => setInputVal(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') isLastStudent ? handleNextQuestion() : handleNext()
-                if (e.key === 'ArrowRight') isLastStudent ? handleNextQuestion() : handleNext()
-                if (e.key === 'ArrowLeft') handlePrev()
-                if ((e.ctrlKey || e.metaKey) && e.key === '/') { e.preventDefault(); toggleComment() }
-              }}
+              onKeyDown={handleScoreKey}
             />
             <span className="grade-score-max">/ {currentQuestion.max_score}</span>
             </>)}
@@ -1723,7 +1752,7 @@ export default function Grade() {
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={toggleComment}
-              title="Opmerking toevoegen (Ctrl+/)"
+              title={`Opmerking toevoegen (${comboLabel(bindings.comment)})`}
             >
               {commentVal ? '💬 opmerking' : '+ opmerking'}
             </button>
@@ -1741,7 +1770,7 @@ export default function Grade() {
                 style={{ width: '100%' }}
                 onKeyDown={e => {
                   if (e.key === 'Enter') isLastStudent ? handleNextQuestion() : handleNext()
-                  if (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key === '/')) {
+                  if (e.key === 'Escape' || (bindings.comment.startsWith('mod+') && matches(e, bindings, 'comment'))) {
                     e.preventDefault()
                     setShowComment(false)
                     scoreInputRef.current?.focus()
@@ -1784,9 +1813,9 @@ export default function Grade() {
               </button>
             )}
 
-            {isVertical && !fixQueue && !session.stack_closed && (
+            {canGoToNames && (
               <button className="btn btn-secondary" style={{ marginLeft: 'auto' }} onClick={backToVNames}
-                      title="Punten worden bewaard; je kunt deze leerling later weer openen">
+                      title={`Punten worden bewaard; je kunt deze leerling later weer openen (${comboLabel(bindings.names)})`}>
                 Naar namenlijst
               </button>
             )}
@@ -1864,21 +1893,20 @@ export default function Grade() {
 // ── Warning after a route switch (stays until closed) ───────────────────────────
 
 // Small grey button with an inline confirmation.
-function InhalerButton({ name, onConfirm }) {
-  const [ask, setAsk] = useState(false)
+function InhalerButton({ name, ask, setAsk, hint, onConfirm }) {
   const [busy, setBusy] = useState(false)
   if (!ask) {
     return (
       <button type="button" className="btn btn-secondary btn-sm" data-inhaler onClick={() => setAsk(true)}
-        title="Deze leerling heeft nog geen punten: zet hem bij Inhalers">
+        title={`Deze leerling heeft nog geen punten: zet hem bij Inhalers (${hint})`}>
         Inhaler
       </button>
     )
   }
   return (
-    <span className="route-picker-pop" style={{ position: 'static', display: 'inline-flex', gap: 8, alignItems: 'center', padding: '6px 10px' }}>
+    <span className="route-picker-pop" onKeyDown={e => { if (e.key === 'Escape' && !busy) setAsk(false) }} style={{ position: 'static', display: 'inline-flex', gap: 8, alignItems: 'center', padding: '6px 10px' }}>
       <span style={{ fontSize: 13 }}>{name} wordt inhaler voor deze toets.</span>
-      <button type="button" className="btn btn-primary btn-sm" disabled={busy} data-inhaler-ok
+      <button type="button" className="btn btn-primary btn-sm" disabled={busy} data-inhaler-ok autoFocus
         onClick={async () => { setBusy(true); try { await onConfirm() } finally { setBusy(false); setAsk(false) } }}>
         Inhaler maken
       </button>
