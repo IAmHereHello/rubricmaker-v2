@@ -27,6 +27,8 @@ import ScanReview from './pages/ScanReview.jsx'
 import Compare from './pages/Compare.jsx'
 import OpdrachtSwitch from './components/OpdrachtSwitch.jsx'
 import { BackTrailTracker } from './components/BackButton.jsx'
+import UpdatesButton from './components/UpdatesButton.jsx'
+import { loadUiSettings } from './utils/uiSettings.js'
 import * as api from './api.js'
 
 // Data router (not <BrowserRouter>) so edit pages can intercept leaving with useBlocker.
@@ -42,6 +44,8 @@ function Layout() {
       api.getStudents().then(setAllStudents).catch(() => {})
     }
   }, [])
+
+  useEffect(() => { loadUiSettings() }, [])
 
   function handleWizardDone() {
     setWizardOpen(false)
@@ -62,11 +66,12 @@ function Layout() {
         <NavLink to="/inhalers">Inhalers</NavLink>
         <NavLink to="/reports">Rapporten</NavLink>
         <NavLink to="/compare">Vergelijken</NavLink>
+        <UpdatesButton />
         {showButton && (
           <button
             onClick={() => setWizardOpen(true)}
             style={{
-              marginLeft: 'auto',
+              marginLeft: 8,
               padding: '5px 14px',
               borderRadius: 5,
               border: '2px solid #e65100',

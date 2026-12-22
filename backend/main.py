@@ -5,7 +5,7 @@ from sqlalchemy import text
 from .database import engine
 from . import models
 from .connector import oauth as connector_oauth, mcp as connector_mcp
-from .routers import students, tests, questions, sessions, scores, progress, reports, grades, school_year, opdracht, leerlingrapport, sharing, klas, levels, print_sheets, scan_imports
+from .routers import students, tests, questions, sessions, scores, progress, reports, grades, school_year, opdracht, leerlingrapport, sharing, klas, levels, print_sheets, scan_imports, ui_settings
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -141,6 +141,7 @@ app.include_router(klas.router)
 app.include_router(levels.router)
 app.include_router(print_sheets.router)
 app.include_router(scan_imports.router)
+app.include_router(ui_settings.router)
 # Claude-connector (MCP + OAuth); answers 404 unless claude-connector.conf exists
 app.include_router(connector_oauth.router)
 app.include_router(connector_mcp.router)

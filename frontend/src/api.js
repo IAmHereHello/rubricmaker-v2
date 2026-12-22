@@ -291,3 +291,7 @@ export const scanPageUrl = (id, n) => `/api/scan-imports/${id}/pages/${n}`
 // Normering changed: which stored results would change, and recalculating them
 export const regradePreview = (id, data) => http.post(`/tests/${id}/regrade-preview`, data).then(r => r.data)
 export const regradeTest = (id, includeManual, version) => http.post(`/tests/${id}/regrade`, { include_manual: includeManual, version }).then(r => r.data)
+
+// Own shortcuts and which updates were read; only the sent fields change
+export const getUiSettings = () => http.get('/ui-settings').then(r => r.data)
+export const putUiSettings = (body) => http.put('/ui-settings', body).then(r => r.data)
