@@ -6,6 +6,10 @@
 // Leave out technical repairs and things colleagues can't use (like the Claude-connector).
 export const UPDATES = [
   {
+    id: 'rapporten-per-klas', date: '2026-12-22', title: 'Rapporten per klas en zoeken bij Inhalers',
+    text: 'Op de pagina Rapporten staan de toetsen nu per klas, met bovenaan knoppen om op leerjaar te filteren. Een klas kun je inklappen; de app onthoudt dat. Bij Inhalers staat een zoekbalk: zoek op naam van een leerling, toets of klas.',
+  },
+  {
     id: 'matrix-automatisch-opslaan', date: '2026-12-22', title: 'Beoordelingen invoeren slaat automatisch op',
     text: 'Wat je typt of plakt wordt na een paar seconden vanzelf opgeslagen. Naast de knop zie je wanneer het voor het laatst is opgeslagen. De knop Opslaan heet nu Klaar: die rondt de invoer af en brengt je naar de controleronde. Lukt opslaan even niet, dan zie je Niet opgeslagen en probeert de app het opnieuw.',
   },
