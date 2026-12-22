@@ -1,6 +1,6 @@
 import { criteriaOf } from '../utils/criteria.js'
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { useParams, useNavigate, Link } from 'react-router-dom'
+import { useParams, useNavigate, useBlocker, Link } from 'react-router-dom'
 import * as api from '../api.js'
 import ShortcutsButton from '../components/ShortcutsButton.jsx'
 import { withSessionRoutes } from '../utils/gradingLogic.js'
@@ -12,7 +12,9 @@ import {
 } from '../utils/matrix.js'
 
 // Beoordelingen invoeren: paste names and points from Excel into a matrix (row per
-// leerling, column per vraag) and save everything at once. See utils/matrix.js.
+// leerling, column per vraag). Changes are saved automatically about 2 s after the last edit
+// (stack stays open); "Klaar" saves, handles emptied rows and closes the stack. Rows whose name
+// is not linked to a leerling are kept as a draft in this browser. See utils/matrix.js.
 
 let nextKey = 1
 const newKey = () => `r${nextKey++}`
@@ -23,6 +25,14 @@ const NAME_HEADERS = /^(naam|namen|leerling|leerlingen|name|student|achternaam|v
 const VERSION_HEADERS = /^(versie|version|vs)$/i
 const COMMENT_HEADERS = /^(opmerking|opmerkingen|commentaar|feedback|notitie|notities)$/i
 const FLIP_KEY = 'rubricmaker.matrixFlipped'   // leerlingen naast elkaar, remembered on this device
+
+const DRAFT_KEY = sid => `rubricmaker.matrixDraft.${sid}`   // unlinked names, per toetsafname, this device
+const AUTOSAVE_MS = 2000
+const RETRY_MS = 5000
+
+function readDraft(sid) {
+  try { return JSON.parse(localStorage.getItem(DRAFT_KEY(sid)) || '[]') } catch { return [] }
+}
 
 function readFlip() {
   try { return localStorage.getItem(FLIP_KEY) === '1' } catch { return false }
@@ -35,7 +45,8 @@ export default function MatrixGrade() {
   const [test, setTest] = useState(null)
   const [students, setStudents] = useState([])   // klas, with route/versie of this session
   const [rows, setRows] = useState([])
-  const [dirty, setDirty] = useState(false)
+  const [status, setStatus] = useState({ state: 'saved', time: null, msg: '' })   // saved | pending | saving | error
+  const [leaveAsk, setLeaveAsk] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -45,6 +56,11 @@ export default function MatrixGrade() {
   const inputs = useRef({})   // `${rowKey}:${colKey}` -> input element
   const rowsRef = useRef([])
   rowsRef.current = rows
+  const changes = useRef(0)     // edits since the page opened
+  const savedUpTo = useRef(0)   // edits covered by the last save
+  const timer = useRef(null)
+  const busy = useRef(null)     // promise of the running automatic save
+  const ctx = useRef({})        // latest render values for the automatic save
 
   async function load() {
     try {
@@ -55,8 +71,9 @@ export default function MatrixGrade() {
       setSession(sess)
       setTest(t)
       setStudents(klas)
-      setRows(initialRows(sess, t, klas, sc))
-      setDirty(false)
+      setRows(initialRows(sess, t, klas, sc, readDraft(id)))
+      savedUpTo.current = changes.current
+      setStatus(st => ({ ...st, state: 'saved', msg: '' }))
     } catch {
       setError('Fout bij laden van de nakijkronde.')
     }
@@ -71,6 +88,112 @@ export default function MatrixGrade() {
 
   // Keyboard/paste columns, left to right
   const colKeys = useMemo(() => ['pasted', ...columns.map(c => `q${c.idx}`), 'comment'], [columns])
+  ctx.current = { columns, versions, byId, check }
+  const unsaved = status.state !== 'saved'
+
+  // Draft of rows with a name that is not linked to a leerling: they cannot go to the Pi yet
+  useEffect(() => {
+    if (!session) return
+    const draft = rows.filter(r => !r.studentId && !r.skip && (String(r.pasted || '').trim() || rowHasData(r)))
+      .map(r => ({ pasted: r.pasted, route: r.route, version: r.version, cells: r.cells, comment: r.comment }))
+    try {
+      if (draft.length) localStorage.setItem(DRAFT_KEY(id), JSON.stringify(draft))
+      else localStorage.removeItem(DRAFT_KEY(id))
+    } catch { /* private mode: no draft */ }
+  }, [rows, session, id])
+
+  // Leaving: closing/reloading the tab warns; leaving inside the app first saves what is pending
+  useEffect(() => {
+    if (!unsaved) return
+    const warn = e => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [unsaved])
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    changes.current > savedUpTo.current || !!busy.current ? currentLocation.pathname !== nextLocation.pathname : false)
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    flushNow().then(ok => (ok ? blocker.proceed() : setLeaveAsk(true)))
+  }, [blocker.state])  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  function markChanged() {
+    changes.current++
+    setStatus(st => ({ ...st, state: st.state === 'error' ? 'error' : 'pending' }))
+    schedule(AUTOSAVE_MS)
+  }
+  function schedule(ms) {
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => { timer.current = null; autoSave() }, ms)
+  }
+
+  // Automatic save: rows with a linked leerling and no row error; red cells keep their stored value.
+  async function autoSave() {
+    if (busy.current) { await busy.current; if (changes.current <= savedUpTo.current) return }
+    const upTo = changes.current
+    const { payload } = buildPayload(rowsRef.current, true)
+    if (!payload.length) {
+      savedUpTo.current = Math.max(savedUpTo.current, upTo)
+      setStatus(st => ({ ...st, state: changes.current > upTo ? 'pending' : 'saved', msg: '' }))
+      return
+    }
+    setStatus(st => ({ ...st, state: 'saving' }))
+    let done
+    busy.current = new Promise(res => { done = res })
+    try {
+      const sess = await api.saveMatrix(id, { rows: payload, remove: [], close: false })
+      savedUpTo.current = Math.max(savedUpTo.current, upTo)
+      setSession(sess)
+      const sent = Object.fromEntries(payload.map(p => [p.student_id, p]))
+      setStudents(list => list.map(s => (sent[s.id]
+        ? { ...s, route: sent[s.id].route || s.route, version: sent[s.id].version || s.version } : s)))
+      setStatus({ state: changes.current > upTo ? 'pending' : 'saved', time: new Date(), msg: '' })
+    } catch (e) {
+      // Pi not reachable: keep trying. A refusal (bad data) waits for the next change.
+      const refused = e?.response && e.response.status < 500
+      setStatus(st => ({ ...st, state: 'error', msg: api.errorText(e, 'De Pi is niet bereikbaar.') }))
+      if (!refused) schedule(RETRY_MS)
+    } finally {
+      busy.current = null
+      done()
+    }
+    if (changes.current > savedUpTo.current && !timer.current) schedule(AUTOSAVE_MS)
+  }
+
+  // Save what is pending now; true when everything is on the Pi
+  async function flushNow() {
+    clearTimeout(timer.current)
+    timer.current = null
+    if (busy.current) await busy.current
+    if (changes.current > savedUpTo.current) await autoSave()
+    return changes.current <= savedUpTo.current
+  }
+
+  // Rows for POST /matrix. auto: skip rows with a row error, leave red cells as stored (keep).
+  function buildPayload(list, auto) {
+    const { columns, versions, byId, check } = ctx.current
+    let empty = 0
+    const send = list.filter(r => r.studentId && !r.skip && rowHasData(r) &&
+      !(auto && (check.rowIssues[r.key] || []).some(i => i.level === 'error')))
+    const payload = send.map(r => {
+      const scores = {}
+      const requiredFail = []
+      const keep = []
+      for (const col of columns) {
+        const q = rowQuestion(col, r)
+        if (!q || !(q.routes || []).includes(r.route)) continue
+        const c = checkCell(r.cells[col.idx], q, true)
+        if (auto && c.level === 'error') { keep.push(q.id); continue }
+        scores[q.id] = c.level === 'ok' ? c.value : null
+        if (c.level === 'ok' && c.fail) requiredFail.push(String(q.id))
+        if (c.level === 'empty') empty++
+      }
+      const st = byId[r.studentId]
+      return { student_id: r.studentId, route: r.route !== st?.route ? r.route : null,
+        version: versions ? (r.version || BASE) : null, scores, required_fail: requiredFail, keep, comment: r.comment || '' }
+    })
+    return { payload, empty }
+  }
 
   function toggleFlip() {
     const next = !flipped
@@ -80,7 +203,7 @@ export default function MatrixGrade() {
 
   function updateRow(key, fn) {
     setRows(rs => rs.map(r => (r.key === key ? fn(r) : r)))
-    setDirty(true)
+    markChanged()
   }
 
   // A pasted name: find the leerling (route and versie of this round come with them)
@@ -172,7 +295,7 @@ export default function MatrixGrade() {
       })
       return out
     })
-    setDirty(true)
+    markChanged()
     setNotice(ignored.length
       ? `Geplakt. Genegeerd: ${ignored.join(', ')}.`
       : header ? `Geplakt; ${flipped ? 'rijen' : 'kolommen'} gekoppeld op vraagtitel.` : '')
@@ -234,31 +357,21 @@ export default function MatrixGrade() {
     setConfirmRemove(null)
     setSaving(true)
     setError('')
+    clearTimeout(timer.current)
+    timer.current = null
     try {
-      const send = rows.filter(r => r.studentId && !r.skip && rowHasData(r))
-      let empty = 0
-      const payload = send.map(r => {
-        const scores = {}
-        const requiredFail = []
-        for (const col of columns) {
-          const q = rowQuestion(col, r)
-          if (!q || !(q.routes || []).includes(r.route)) continue
-          const c = checkCell(r.cells[col.idx], q, true)
-          scores[q.id] = c.level === 'ok' ? c.value : null
-          if (c.level === 'ok' && c.fail) requiredFail.push(String(q.id))
-          if (c.level === 'empty') empty++
-        }
-        const st = byId[r.studentId]
-        return { student_id: r.studentId, route: r.route !== st?.route ? r.route : null,
-          version: versions ? (r.version || BASE) : null, scores, required_fail: requiredFail, comment: r.comment || '' }
-      })
-      await api.saveMatrix(id, { rows: payload, remove: remove.map(x => x.id) })
-      if (empty === 0 && send.length > 0) {
+      if (busy.current) await busy.current
+      const upTo = changes.current
+      const { payload, empty } = buildPayload(rowsRef.current, false)
+      await api.saveMatrix(id, { rows: payload, remove: remove.map(x => x.id), close: true })
+      savedUpTo.current = Math.max(savedUpTo.current, upTo)
+      setStatus({ state: 'saved', time: new Date(), msg: '' })
+      if (empty === 0 && payload.length > 0) {
         navigate(test.grading_method ? `/sessions/${id}/review` : `/reports/session/${id}`)
         return
       }
       await load()
-      setNotice(send.length === 0 ? 'Opgeslagen.' : `Opgeslagen. Nog ${empty} lege cel${empty === 1 ? '' : 'len'}: vul ze hier aan of in Per leerling / Per vraag.`)
+      setNotice(payload.length === 0 ? 'Opgeslagen.' : `Opgeslagen. Nog ${empty} lege cel${empty === 1 ? '' : 'len'}: vul ze hier aan of in Per leerling / Per vraag.`)
     } catch (e) {
       setError(api.errorText(e, 'Opslaan mislukt.'))
     } finally {
@@ -267,7 +380,8 @@ export default function MatrixGrade() {
   }
 
   async function switchMode(mode) {
-    if (mode === 'matrix' || dirty) return
+    if (mode === 'matrix') return
+    if (!(await flushNow())) { setError('Nog niet opgeslagen: wisselen kan zodra alles is opgeslagen.'); return }
     try {
       await api.setSessionMode(id, mode)
       navigate(`/sessions/${id}/grade`)
@@ -375,18 +489,19 @@ export default function MatrixGrade() {
           <div className="text-muted">{test.name} · klas {session.class_name}</div>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-          <div className="mode-switch" role="group" aria-label="Nakijkvolgorde" style={{ marginTop: 0, minWidth: 380 }}
-            title={dirty ? 'Sla eerst op voordat je wisselt' : ''}>
+          <div className="mode-switch" role="group" aria-label="Nakijkvolgorde" style={{ marginTop: 0, minWidth: 380 }}>
             {[['horizontal', 'Per vraag'], ['vertical', 'Per leerling'], ['matrix', 'Beoordelingen invoeren']].map(([v, label]) => (
               <button key={v} type="button" className={v === 'matrix' ? 'active' : ''} aria-pressed={v === 'matrix'}
-                disabled={dirty && v !== 'matrix'} onClick={() => switchMode(v)}>{label}</button>
+                onClick={() => switchMode(v)}>{label}</button>
             ))}
           </div>
           <div className="gap-8">
-          <ShortcutsButton mode={flipped ? 'matrixFlipped' : 'matrix'} />
-          <button className="btn btn-primary" onClick={startSave} disabled={saving || check.errors > 0} data-matrix-save>
-            {saving ? 'Opslaan...' : 'Opslaan'}
-          </button>
+            <ShortcutsButton mode={flipped ? 'matrixFlipped' : 'matrix'} />
+            <SaveStatus status={status} />
+            <button className="btn btn-primary" onClick={startSave} disabled={saving || check.errors > 0} data-matrix-save
+              title={check.errors > 0 ? 'Los eerst de rode fouten op' : 'Opslaan en naar de controleronde'}>
+              {saving ? 'Opslaan...' : 'Klaar'}
+            </button>
           </div>
         </div>
       </div>
@@ -549,6 +664,21 @@ export default function MatrixGrade() {
         <Link to="/sessions/new" className="btn btn-secondary btn-sm">Terug naar Nakijken</Link>
       </div>
 
+      {leaveAsk && (
+        <div className="modal-backdrop" data-matrix-leave>
+          <div className="card modal-card" style={{ maxWidth: 440 }}>
+            <h2 style={{ fontSize: 16, marginBottom: 10 }}>Niet opgeslagen</h2>
+            <p style={{ marginBottom: 16 }}>
+              Je laatste wijzigingen staan nog niet op de Pi.{status.msg ? ` ${status.msg}` : ''} Als je nu weggaat, ben je ze kwijt.
+            </p>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn btn-primary" data-choice="stay" onClick={() => { setLeaveAsk(false); blocker.reset?.(); schedule(0) }}>Blijven</button>
+              <button className="btn btn-secondary" data-choice="leave" onClick={() => { setLeaveAsk(false); clearTimeout(timer.current); blocker.proceed?.() }}>Toch weggaan</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {confirmRemove && (
         <div className="modal-backdrop" data-matrix-confirm>
           <div className="card modal-card" style={{ maxWidth: 480 }}>
@@ -570,8 +700,19 @@ export default function MatrixGrade() {
   )
 }
 
-// Rows for the leerlingen already in the stack (with their points), plus empty rows.
-function initialRows(sess, test, klas, scoreList) {
+// "Opslaan...", "Opgeslagen 14:05" or "Niet opgeslagen", next to Klaar
+function SaveStatus({ status }) {
+  const time = status.time ? status.time.toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }) : ''
+  if (status.state === 'error') {
+    return <span style={{ fontSize: 13, color: '#b91c1c', fontWeight: 600 }} title={status.msg} data-matrix-status="error">Niet opgeslagen</span>
+  }
+  const text = status.state === 'saved' ? (time ? `Opgeslagen ${time}` : 'Wordt automatisch opgeslagen') : 'Opslaan...'
+  return <span className="text-muted" style={{ fontSize: 13 }} data-matrix-status={status.state}>{text}</span>
+}
+
+// Rows for the leerlingen already in the stack (with their points), then the draft rows of
+// unlinked names from this browser, plus empty rows.
+function initialRows(sess, test, klas, scoreList, draft = []) {
   const byId = Object.fromEntries(klas.map(s => [s.id, s]))
   const scores = {}
   for (const sc of scoreList) scores[`${sc.question_id}-${sc.student_id}`] = sc
@@ -591,6 +732,10 @@ function initialRows(sess, test, klas, scoreList) {
     }
     rows.push({ key: newKey(), pasted: st.name, studentId: sid, sure: true, manual: true, skip: false,
       route: st.route, version, cells, comment: (sess.student_comments || {})[sid] || '' })
+  }
+  for (const d of draft) {
+    rows.push({ ...emptyRow(), pasted: d.pasted || '', route: d.route || null, version: d.version || BASE,
+      cells: d.cells || {}, comment: d.comment || '' })
   }
   const total = Math.max(klas.length + 2, rows.length + 3)
   while (rows.length < total) rows.push(emptyRow())

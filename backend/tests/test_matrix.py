@@ -94,3 +94,19 @@ def test_comment_endpoint():
     db, s, _, a, _ = setup()
     assert set_student_comment(s.id, a.id, StudentCommentUpdate(comment=" Let op "), db) == {"student_comments": {a.id: "Let op"}}
     assert set_student_comment(s.id, a.id, StudentCommentUpdate(comment=""), db) == {"student_comments": {}}
+
+
+def test_autosave_keeps_stack_open_and_red_cells():
+    db, s, (q1, q2, _), a, b = setup()
+    save_matrix(s.id, MatrixSave(rows=[MatrixRow(student_id=b.id, scores={str(q1.id): 3, str(q2.id): 2})]), db)
+    s.stack_closed = False
+    db.commit()
+    # Autosave: q2 has a red cell on screen, its stored 2 stays; stack not closed
+    res = save_matrix(s.id, MatrixSave(close=False, rows=[
+        MatrixRow(student_id=b.id, scores={str(q1.id): 1}, keep=[q2.id]),
+    ]), db)
+    assert res["stack_closed"] is False
+    assert scores_of(db, s, b) == {q1.id: (1, False), q2.id: (2, False)}
+    # Klaar closes the stack
+    res = save_matrix(s.id, MatrixSave(rows=[MatrixRow(student_id=b.id, scores={str(q1.id): 1, str(q2.id): 2})]), db)
+    assert res["stack_closed"] is True

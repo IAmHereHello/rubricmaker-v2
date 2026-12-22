@@ -6,6 +6,10 @@
 // Leave out technical repairs and things colleagues can't use (like the Claude-connector).
 export const UPDATES = [
   {
+    id: 'matrix-automatisch-opslaan', date: '2026-12-22', title: 'Beoordelingen invoeren slaat automatisch op',
+    text: 'Wat je typt of plakt wordt na een paar seconden vanzelf opgeslagen. Naast de knop zie je wanneer het voor het laatst is opgeslagen. De knop Opslaan heet nu Klaar: die rondt de invoer af en brengt je naar de controleronde. Lukt opslaan even niet, dan zie je Niet opgeslagen en probeert de app het opnieuw.',
+  },
+  {
     id: 'shortcuts-en-updatelog', date: '2026-12-22', title: 'Shortcuts en Wat is er nieuw',
     text: 'Elke nakijkmodus heeft rechtsboven een knop Shortcuts. Daar zie je welke toetsen werken en kun je een deel aanpassen. Nieuw zijn M voor de maximale punten, I voor inhaler, N voor de namenlijst en ? voor het overzicht. Een Grote opdracht kijk je nu na met 1, 2, 3 en Enter. Bij Inhalers kun je een opmerking per vraag typen. Wat er in de app verandert lees je voortaan hier.',
   },
