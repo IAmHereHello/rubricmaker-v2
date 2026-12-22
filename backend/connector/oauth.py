@@ -23,7 +23,7 @@ from typing import Optional
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlalchemy.orm import Session as DBSession
 
 from ..database import get_db
@@ -275,13 +275,27 @@ h1{{font-size:1.4em}} .box{{border:1px solid #ddd;border-radius:8px;padding:12px
 border:1px solid #888;cursor:pointer;margin-right:8px}} .allow{{background:#1a7f37;color:#fff;border-color:#1a7f37}}
 </style></head><body>"""
 
-HEADERS_PAGE = {**NO_STORE, "X-Frame-Options": "DENY",
+HEADERS_PAGE = {**NO_STORE, "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"}
 
 
-def page(title: str, body: str, status: int = 200) -> HTMLResponse:
-    return HTMLResponse(PAGE_HEAD.format(title=html.escape(title)) + body + "</body></html>",
-                        status_code=status, headers=HEADERS_PAGE)
+def page(title: str, body: str, status: int = 200, head: str = "") -> HTMLResponse:
+    top = PAGE_HEAD.format(title=html.escape(title)).replace("</head>", head + "</head>")
+    return HTMLResponse(top + body + "</body></html>", status_code=status, headers=HEADERS_PAGE)
+
+
+def go_back_page(url: str, allowed: bool) -> HTMLResponse:
+    """Send the browser back to Claude with a page instead of a 302.
+
+    Chrome applies the CSP rule form-action to every redirect that follows a form post, so a
+    302 to claude.ai (or on to claude.com or the desktop app) is silently blocked. A meta
+    refresh is a new navigation and is not affected.
+    """
+    link = html.escape(url, quote=True)
+    title = "Toegestaan" if allowed else "Geweigerd"
+    return page(title, f'<h1>{title}</h1><p>Je gaat nu terug naar Claude. Gebeurt er niets? '
+                       f'<a href="{link}">Ga verder naar Claude</a></p>',
+                head=f'<meta http-equiv="refresh" content="0;url={link}">')
 
 
 def error_page(text: str, status: int = 400) -> HTMLResponse:
@@ -412,7 +426,7 @@ async def authorize_decide(request: Request, db: DBSession = Depends(get_db)):
         db.commit()
         back["code"] = code
     sep = "&" if "?" in params["redirect_uri"] else "?"
-    return RedirectResponse(params["redirect_uri"] + sep + urlencode(back), status_code=302, headers=NO_STORE)
+    return go_back_page(params["redirect_uri"] + sep + urlencode(back), "code" in back)
 
 
 # ── Token endpoint ─────────────────────────────────────────────────────────────
