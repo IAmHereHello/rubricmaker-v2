@@ -2,6 +2,7 @@ import { criteriaOf } from '../utils/criteria.js'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useParams, useNavigate, useBlocker, Link } from 'react-router-dom'
 import * as api from '../api.js'
+import ShortcutsButton from '../components/ShortcutsButton.jsx'
 import { withSessionRoutes } from '../utils/gradingLogic.js'
 import MathText from '../components/MathText.jsx'
 import { hasVersions, testVersions, sessionVersions, BASE } from '../utils/versions.js'
@@ -494,7 +495,8 @@ export default function MatrixGrade() {
                 onClick={() => switchMode(v)}>{label}</button>
             ))}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div className="gap-8">
+            <ShortcutsButton mode={flipped ? 'matrixFlipped' : 'matrix'} />
             <SaveStatus status={status} />
             <button className="btn btn-primary" onClick={startSave} disabled={saving || check.errors > 0} data-matrix-save
               title={check.errors > 0 ? 'Los eerst de rode fouten op' : 'Opslaan en naar de controleronde'}>
